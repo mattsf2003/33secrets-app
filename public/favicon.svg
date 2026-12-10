@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="steel" x1="8" y1="0" x2="92" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#D8B979"/>
+      <stop offset="0.42" stop-color="#C6A15B"/>
+      <stop offset="0.72" stop-color="#B38B45"/>
+      <stop offset="1" stop-color="#8C6A2E"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.42"/>
+      <stop offset="0.38" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.28"/>
+    </linearGradient>
+    <radialGradient id="crimson" cx="38%" cy="32%" r="75%">
+      <stop offset="0" stop-color="#8E1118"/>
+      <stop offset="1" stop-color="#63080E"/>
+    </radialGradient>
+    <pattern id="brush" width="3" height="3" patternUnits="userSpaceOnUse">
+      <line x1="0" y1="0" x2="0" y2="3" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="0.6"/>
+    </pattern>
+  </defs>
+  <rect width="100" height="100" rx="22" fill="url(#steel)"/>
+  <rect width="100" height="100" rx="22" fill="url(#brush)"/>
+  <rect width="100" height="100" rx="22" fill="url(#sheen)"/>
+  <circle cx="50" cy="50" r="32" fill="#3A220C"/>
+  <circle cx="50" cy="50" r="29" fill="url(#crimson)"/>
+  <ellipse cx="50" cy="40" rx="16" ry="6" fill="#FFFFFF" fill-opacity="0.14"/>
+  <text x="50" y="54" text-anchor="middle" dominant-baseline="central"
+        font-family="Barlow Condensed, Arial Narrow, Impact, sans-serif" font-weight="800"
+        font-size="34" fill="#F7F4EF">33</text>
+</svg>
