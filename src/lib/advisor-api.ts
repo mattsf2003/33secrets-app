@@ -4,7 +4,7 @@ import { advisorSystem, withAdvisorSystem } from "@/lib/advisor-prompt";
 import { maskProfanity } from "@/lib/profanity";
 import type { MemoryProfile } from "@/lib/memory";
 
-const MODEL = "grok-4.5";
+const MODEL = "spacexai/grok-4.5";
 const PREVIEW_CAP = 40;
 const hits: number[] = [];
 
@@ -179,7 +179,7 @@ async function complete(
   | { ok: false; error: string }
   | { ok: true; text: string; truncated: boolean }
 > {
-  const apiKey = process.env.XAI_API_KEY;
+  const apiKey = process.env.AI_GATEWAY_API_KEY;
   if (!apiKey) return { ok: false, error: "The advisor is offline in this preview. (Offline)" };
   if (!allowCall()) {
     return { ok: false, error: "The advisor is catching his breath. Try again in a minute. (Error 429)" };
@@ -187,7 +187,7 @@ async function complete(
   const tokens = clampTokens(maxTokens);
   let res: Response;
   try {
-    res = await fetch("https://api.x.ai/v1/chat/completions", {
+    res = await fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -451,31 +451,38 @@ export const speakReply = createServerFn({ method: "POST" })
   })
   .handler(async ({ data }) => {
     try {
-    const apiKey = process.env.XAI_API_KEY;
+    const apiKey = process.env.AI_GATEWAY_API_KEY;
     if (!apiKey) return { ok: false as const, error: "Voice is offline in this preview." };
     if (!allowCall()) return { ok: false as const, error: "Voice is busy. Try again in a minute." };
     const text = maskProfanity(data.text).slice(0, 1400);
-    const res = await fetch("https://api.x.ai/v1/tts", {
+    const res = await fetch("https://ai-gateway.vercel.sh/v4/ai/speech-model", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        "ai-model-id": "openai/tts-1",
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        text,
-        voice_id: "ara",
-        language: "en",
-        output_format: { codec: "mp3", sample_rate: 24000, bit_rate: 128000 },
+      text,
+      voice: "alloy",
       }),
     });
+      
     if (!res.ok) {
       console.error("advisor tts failed", res.status);
       return { ok: false as const, error: "Read-aloud failed." };
     }
+
     const contentType = res.headers.get("content-type") ?? "";
-    if (contentType.includes("application/json")) {
-      const body = (await res.json()) as { audio?: string; url?: string };
-      if (body.audio) return { ok: true as const, audioBase64: body.audio, mime: "audio/mpeg" };
+      if (contentType.includes("application/json")) {
+        const body = (await res.json()) as { audio?: string; url?: string };
+        if (body.audio) {
+          return { ok: true as const, audioBase64: body.audio, mime: "audio/mpeg" };
+        }
+        if (body.url) {
+          return { ok: true as const, audioUrl: body.url };
+        }
+      }
       return { ok: false as const, error: "Read-aloud failed." };
     }
     const bytes = new Uint8Array(await res.arrayBuffer());
@@ -494,7 +501,7 @@ export const transcribeAudio = createServerFn({ method: "POST" })
     return parsed.data;
   })
   .handler(async ({ data }) => {
-    const apiKey = process.env.XAI_API_KEY;
+    const apiKey = process.env.AI_GATEWAY_API_KEY;
     if (!apiKey) return { ok: false as const, error: "Transcription is offline in this preview." };
     if (!allowCall()) return { ok: false as const, error: "Transcription is busy. Try again in a minute." };
     const binary = Uint8Array.from(atob(data.audioBase64), (char) => char.charCodeAt(0));
