@@ -39,6 +39,7 @@ import {
   visionUrls,
   type Attachment,
 } from "@/lib/attachments";
+import { MembershipPlans } from "@/components/plan-options";
 import { ListeningBar } from "@/components/listening-bar";
 import { cn } from "@/lib/cn";
 import { memoryForPrompt, mergeMemory, EMPTY_MEMORY, type MemoryProfile } from "@/lib/memory";
@@ -1546,7 +1547,6 @@ function Paywall({
 }) {
   const currentUser = useCurrentUser();
   const needsSignIn = authEnabled && !currentUser;
-  const [selected, setSelected] = useState(initialPlan);
   const benefits = [
     "Unfiltered read on her behavior",
     "Memory that keeps her name & timeline",
@@ -1569,7 +1569,7 @@ function Paywall({
         role="dialog"
         aria-modal="true"
         aria-label="Unlock Unlimited Access"
-        className="relative z-10 w-full max-w-md overflow-hidden rounded-t-3xl bg-[#1A1A1E] px-5 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl"
+        className="relative z-10 max-h-dvh w-full max-w-md overflow-y-auto rounded-t-3xl bg-[#1A1A1E] px-5 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl"
       >
         <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#8F6B22] via-[#F2D27A] to-[#8F6B22]" />
         <button
@@ -1592,80 +1592,11 @@ function Paywall({
             </li>
           ))}
         </ul>
-        <div className="mt-5 grid gap-3">
-          <button
-            type="button"
-            aria-pressed={selected === "annual"}
-            onClick={() => setSelected("annual")}
-            className={cn(
-              "relative rounded-2xl border px-3 py-3.5 text-left font-sans normal-case tracking-normal",
-              selected === "annual"
-                ? "border-[#E8C66A] bg-[#2A2416] shadow-[0_0_0_1px_rgba(232,198,106,0.45),0_0_22px_rgba(212,175,55,0.28)]"
-                : "border-[#3A3A40] bg-[#141418]",
-            )}
-          >
-            <span className="absolute top-3 right-3 rounded-md bg-[#A30814] px-2 py-1 text-[10px] font-semibold tracking-wide text-white">
-              BEST VALUE • SAVE 32%
-            </span>
-            <span className="flex items-start gap-3 pr-28">
-              <PlanMark on={selected === "annual"} />
-              <span>
-                <span className="block text-xs font-semibold tracking-[0.14em] text-[#E8C66A]">ANNUAL</span>
-                <span className="mt-1 block text-xl font-bold text-white">
-                  $16.95 <span className="text-base font-semibold text-white">/ mo</span>
-                </span>
-                <span className="mt-0.5 block text-sm text-[#9A958C]">$203.40 billed annually</span>
-              </span>
-            </span>
-          </button>
-          <button
-            type="button"
-            aria-pressed={selected === "monthly"}
-            onClick={() => setSelected("monthly")}
-            className={cn(
-              "rounded-2xl border px-3 py-3.5 text-left font-sans normal-case tracking-normal",
-              selected === "monthly"
-                ? "border-[#E8C66A] bg-[#2A2416] shadow-[0_0_0_1px_rgba(232,198,106,0.45),0_0_22px_rgba(212,175,55,0.28)]"
-                : "border-[#3A3A40] bg-[#141418]",
-            )}
-          >
-            <span className="flex items-start gap-3">
-              <PlanMark on={selected === "monthly"} />
-              <span>
-                <span className="block text-xs font-semibold tracking-[0.14em] text-[#C8C2B8]">MONTHLY</span>
-                <span className="mt-1 block text-xl font-bold text-white">
-                  $24.95 <span className="text-base font-semibold text-white">/ mo</span>
-                </span>
-                <span className="mt-0.5 block text-sm text-[#9A958C]">Billed monthly</span>
-              </span>
-            </span>
-          </button>
+        <div className="mt-5">
+          <MembershipPlans initialPlan={initialPlan} needsSignIn={needsSignIn} />
         </div>
-        <button
-          type="button"
-          className="mt-4 h-12 w-full rounded-xl bg-[#E8C66A] font-sans text-base font-bold text-black"
-          disabled={!needsSignIn}
-          onClick={() => window.location.assign("/login?plan=" + selected)}
-        >
-          {needsSignIn ? "Sign in to continue" : "Checkout coming soon"}
-        </button>
-        <p className="mt-3 text-center text-xs text-[#8E887E]">Subscriptions are not yet available.</p>
       </div>
     </div>
-  );
-}
-
-function PlanMark({ on }: { on: boolean }) {
-  return (
-    <span
-      className={cn(
-        "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full",
-        on ? "bg-[#E8C66A] text-black" : "border border-[#6A6A70] bg-transparent",
-      )}
-      aria-hidden="true"
-    >
-      {on && <Check className="size-3" strokeWidth={3} />}
-    </span>
   );
 }
 

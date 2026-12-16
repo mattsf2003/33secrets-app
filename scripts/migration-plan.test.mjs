@@ -64,6 +64,8 @@ test("the active migration installs the app schema once, without the broker temp
   assert.ok(names.includes("0002_administrator_roles.sql"));
   assert.ok(names.includes("0003_app_settings.sql"));
   assert.ok(names.includes("0004_trial_usage.sql"));
+  assert.ok(names.includes("0005_subscription_pricing.sql"));
+  assert.ok(names.includes("0006_promotions.sql"));
   assert.ok(!names.includes(AUTH_MIGRATION));
   assert.deepEqual(pendingMigrations(files, names), []);
   assert.ok(readdirSync(join(migrationsDir, "auth")).includes("0001_auth.sql"));

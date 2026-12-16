@@ -1,11 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
 import {
   ArrowLeft,
+  Tags,
+  TicketPercent,
   ShieldCheck,
   SlidersHorizontal,
   UserPlus,
   Users,
 } from "lucide-react";
+import { PromotionSettings } from "@/components/promotion-settings";
+import { PricingSettings } from "@/components/pricing-settings";
 import { ApplicationSettings } from "@/components/application-settings";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { hasPermission, type Role } from "@/lib/auth/permissions";
@@ -57,9 +61,13 @@ function AdminPage() {
 }
 
 function Dashboard({ currentId }: { currentId: string }) {
-  const [section, setSection] = useState<"settings" | "access">("settings");
+  const [section, setSection] = useState<
+    "settings" | "pricing" | "promotions" | "access"
+  >("settings");
   const sections = [
     { id: "settings", name: "Settings", icon: SlidersHorizontal },
+    { id: "pricing", name: "Pricing", icon: Tags },
+    { id: "promotions", name: "Promotions", icon: TicketPercent },
     { id: "access", name: "Administrators", icon: Users },
   ] as const;
   return (
@@ -88,7 +96,7 @@ function Dashboard({ currentId }: { currentId: string }) {
         </h1>
         <nav
           aria-label="Administration"
-          className="mt-5 mb-7 flex gap-6 border-b border-white/15 sm:gap-9"
+          className="mt-5 mb-7 flex flex-wrap gap-x-3 border-b border-white/15 sm:gap-8"
         >
           {sections.map(({ id, name, icon: Icon }) => (
             <button
@@ -96,9 +104,9 @@ function Dashboard({ currentId }: { currentId: string }) {
               type="button"
               aria-pressed={section === id}
               onClick={() => setSection(id)}
-              className="-mb-px flex min-h-12 items-center gap-2 border-b-2 border-transparent text-sm font-semibold text-muted hover:text-white aria-pressed:border-gold aria-pressed:text-gold-light"
+              className="-mb-px flex min-h-12 items-center gap-2 border-b-2 border-transparent text-xs sm:text-sm font-semibold text-muted hover:text-white aria-pressed:border-gold aria-pressed:text-gold-light"
             >
-              <Icon className="size-4" aria-hidden="true" />
+              <Icon className="hidden size-4 sm:block" aria-hidden="true" />
               {name}
             </button>
           ))}
@@ -106,6 +114,8 @@ function Dashboard({ currentId }: { currentId: string }) {
         <div hidden={section !== "settings"}>
           <ApplicationSettings />
         </div>
+        {section === "pricing" && <PricingSettings />}
+        {section === "promotions" && <PromotionSettings />}
         {section === "access" && <AccessManager currentId={currentId} />}
       </div>
     </main>
