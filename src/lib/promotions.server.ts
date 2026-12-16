@@ -250,7 +250,7 @@ export function resolveOffers(
   return { quote, selected };
 }
 
-export async function getQuote(sql: Query, code: string | null) {
+export async function resolveCatalog(sql: Query, code: string | null) {
   const catalog = await getPricing(sql);
   if (!catalog) throw new Error("Missing prices");
   const now = nowSeconds();
@@ -260,5 +260,12 @@ export async function getQuote(sql: Query, code: string | null) {
  and (code is null or code=$2) and starts_at<=to_timestamp($1)+interval '60 seconds'`,
     [now, code],
   );
-  return resolveOffers(publicPricing(catalog.pricing), rows, code, now).quote;
+  return {
+    catalog,
+    ...resolveOffers(publicPricing(catalog.pricing), rows, code, now),
+  };
+}
+
+export async function getQuote(sql: Query, code: string | null) {
+  return (await resolveCatalog(sql, code)).quote;
 }

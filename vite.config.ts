@@ -56,6 +56,13 @@ function pgliteBootstrapPlugin(): Plugin {
 // The dev server starts once `src/router.tsx` and `src/routes/` exist — see
 // AGENTS.md § "First scaffold".
 export default defineConfig(({ command, isPreview }) => ({
+  // Keep builds and previews from invalidating a running dev server's modules.
+  cacheDir:
+    command === "serve" && !isPreview
+      ? "node_modules/.vite-dev"
+      : "node_modules/.vite",
+  // Prepare the lazy Stripe loader before the first visit to checkout.
+  optimizeDeps: { include: ["@stripe/stripe-js/pure"] },
   server: {
     host: "0.0.0.0",
     port: 8080,

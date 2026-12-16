@@ -1,11 +1,13 @@
 import { Check, TicketPercent } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   codePattern,
   normalizeCode,
   type Offers,
   type Quote,
 } from "@/lib/promotions";
+import { displayedTerms } from "@/lib/checkout";
+import { checkoutEnabled, checkoutRequest } from "@/lib/checkout-client";
 import { cn } from "@/lib/cn";
 import {
   annualDetails,
@@ -166,9 +168,11 @@ function saveReturnCode(code: string) {
 export function MembershipPlans({
   initialPlan,
   needsSignIn,
+  beforeLeave,
 }: {
   initialPlan: PlanCode;
   needsSignIn: boolean;
+  beforeLeave: () => void;
 }) {
   const [selected, setSelected] = useState(initialPlan);
   const [plans, setPlans] = useState<Quote>();
@@ -177,9 +181,13 @@ export function MembershipPlans({
   const [code, setCode] = useState(returnCode);
   const [input, setInput] = useState(code);
   const [open, setOpen] = useState(!!code);
+  const [starting, setStarting] = useState(false);
+  const pendingCheckout = useRef<AbortController | null>(null);
+  const [checkoutError, setCheckoutError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     saveReturnCode("");
+    return () => pendingCheckout.current?.abort();
   }, []);
   useEffect(() => {
     let stopped = false;
@@ -228,6 +236,7 @@ export function MembershipPlans({
     };
   }, [code, retry]);
   function apply(next: string) {
+    setCheckoutError("");
     setInput(next);
     setCode(next);
     setRetry((n) => n + 1);
@@ -263,13 +272,54 @@ export function MembershipPlans({
         : "monthly";
   const applied = plans.codeStatus === "applied";
   const covers = plans.offers?.[choice]?.byCode;
+  async function begin() {
+    if (!plans || busy || starting || pendingCheckout.current) return;
+    if (needsSignIn) {
+      beforeLeave();
+      saveReturnCode(applied ? code : "");
+      window.location.assign("/login?plan=" + choice);
+      return;
+    }
+    const request = new AbortController();
+    pendingCheckout.current = request;
+    setStarting(true);
+    setCheckoutError("");
+    try {
+      const { sessionId } = await checkoutRequest(
+        {
+          action: "start",
+          plan: choice,
+          code: covers ? code : null,
+          terms: displayedTerms(plans, choice),
+        },
+        request.signal,
+      );
+      if (request.signal.aborted) return;
+      beforeLeave();
+      saveReturnCode(covers ? code : "");
+      window.location.assign(
+        "/checkout?session_id=" + encodeURIComponent(sessionId),
+      );
+    } catch (error) {
+      if (request.signal.aborted) return;
+      pendingCheckout.current = null;
+      setCheckoutError(
+        error instanceof Error ? error.message : "Checkout is unavailable.",
+      );
+      setStarting(false);
+      setRetry((n) => n + 1);
+    }
+  }
   return (
-    <>
+    <fieldset disabled={starting} className="min-w-0">
       <PlanOptions
         plans={plans}
         offers={plans.offers}
         selected={choice}
-        onSelect={setSelected}
+        onSelect={(plan) => {
+          setSelected(plan);
+          setCheckoutError("");
+        }}
       />
       {plans[choice] !== undefined && (
         <>
@@ -346,20 +396,28 @@ export function MembershipPlans({
           )}
           <button
             type="button"
-            disabled={!needsSignIn || busy}
-            className="mt-2 h-12 w-full rounded-xl bg-[#E8C66A] font-sans text-base font-bold text-black"
-            onClick={() => {
-              saveReturnCode(applied ? code : "");
-              window.location.assign("/login?plan=" + choice);
-            }}
+            disabled={!checkoutEnabled || busy || starting}
+            className="mt-2 h-12 w-full rounded-xl bg-[#E8C66A] font-sans text-base font-bold text-black disabled:opacity-60"
+            onClick={begin}
           >
-            {needsSignIn ? "Sign in to continue" : "Checkout coming soon"}
+            {starting
+              ? "Opening checkout…"
+              : needsSignIn
+                ? "Sign in to continue"
+                : "Continue to checkout"}
           </button>
+          {checkoutError && (
+            <p role="alert" className="mt-3 text-center text-sm text-red-200">
+              {checkoutError}
+            </p>
+          )}
           <p className="mt-3 text-center text-xs text-muted">
-            Subscriptions are not yet available.
+            {checkoutEnabled
+              ? "Stripe sandbox · Test payments only"
+              : "Checkout is unavailable right now."}
           </p>
         </>
       )}
-    </>
+    </fieldset>
   );
 }

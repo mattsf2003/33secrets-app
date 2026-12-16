@@ -3,6 +3,7 @@ import { ArrowLeft, Eye, EyeOff } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { authClient, authEnabled } from "@/lib/auth/client";
 import { UserButton } from "@/lib/auth/gates";
+import { BillingPortal } from "@/components/billing-portal";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 
 export const Route = createFileRoute("/login")({
@@ -55,6 +56,11 @@ function Login() {
         window.location.replace("/admin");
         return;
       }
+      const checkout = search.get("checkout");
+      if (checkout && /^cs_test_[a-zA-Z0-9]+$/.test(checkout)) {
+        window.location.replace("/checkout?session_id=" + checkout);
+        return;
+      }
       const plan = search.get("plan");
       window.location.replace(
         plan === "monthly" || plan === "annual" ? "/#plans-" + plan : "/",
@@ -103,6 +109,7 @@ function Login() {
                 <dd>{user.role === "admin" ? "Administrator" : "Customer"}</dd>
               </div>
             </dl>
+            <BillingPortal key={user.id} />
             <UserButton />
           </>
         ) : (

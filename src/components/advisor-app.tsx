@@ -40,6 +40,7 @@ import {
   type Attachment,
 } from "@/lib/attachments";
 import { MembershipPlans } from "@/components/plan-options";
+import { BillingPortal } from "@/components/billing-portal";
 import { ListeningBar } from "@/components/listening-bar";
 import { cn } from "@/lib/cn";
 import { memoryForPrompt, mergeMemory, EMPTY_MEMORY, type MemoryProfile } from "@/lib/memory";
@@ -331,6 +332,7 @@ function PhotoLightbox({ src, onClose }: { src: string; onClose: () => void }) {
 }
 
 export function AdvisorApp() {
+  const currentUser = useCurrentUser();
   const threads = useAdvisor((state) => (Array.isArray(state.threads) ? state.threads : EMPTY_THREADS));
   const activeId = useAdvisor((state) => state.activeId ?? null);
   const memory = useAdvisor((state) => state.memory ?? EMPTY_MEMORY);
@@ -387,6 +389,30 @@ export function AdvisorApp() {
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }, []);
+  // Keep an unsent prompt in this tab only, scoped like the conversation.
+  // A guest draft must never follow someone into a different account.
+  const checkoutDraft = useAdvisor.persist.getOptions().name + "-checkout-draft";
+  function saveCheckoutDraft() {
+    try {
+      sessionStorage.setItem(checkoutDraft, JSON.stringify({activeId, text: draftRef.current, attachments}));
+    } catch {
+      try {
+        sessionStorage.setItem(checkoutDraft, JSON.stringify({activeId, text: draftRef.current}));
+      } catch { /* Browser storage may be disabled. */ }
+    }
+  }
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(checkoutDraft);
+      if (!raw) return;
+      sessionStorage.removeItem(checkoutDraft);
+      const saved = JSON.parse(raw);
+      if (saved.activeId !== activeId || typeof saved.text !== "string") return;
+      draftRef.current = saved.text;
+      setDraft(saved.text);
+      if (Array.isArray(saved.attachments)) setAttachments(saved.attachments);
+    } catch { /* Ignore invalid or unavailable browser storage. */ }
+  }, [checkoutDraft, activeId]);
   const readVoice = useCallback(() => draftRef.current, []);
   const voice = useVoiceCapture(writeVoice, readVoice, (audioBase64) => transcribe({ data: { audioBase64 } }));
 
@@ -934,7 +960,7 @@ export function AdvisorApp() {
               {menuOpen && (
                 <>
                   <button className="fixed inset-0 z-30 cursor-default" aria-label="Close menu" onClick={() => setMenuOpen(false)} />
-                  <div className="absolute right-0 z-40 mt-1 w-64 rounded-2xl border border-gold/30 bg-surface p-1 shadow-xl">
+                  <div className="absolute right-0 z-40 mt-1 max-h-[calc(100dvh-4rem)] w-64 overflow-y-auto rounded-2xl border border-gold/30 bg-surface p-1 shadow-xl">
                     <MenuItem
                       disabled={!active}
                       label={active?.pinned ? "Unpin chat" : "Pin chat"}
@@ -971,6 +997,7 @@ export function AdvisorApp() {
                         setMenuOpen(false);
                       }}
                     />}
+                    {currentUser && <BillingPortal key={currentUser.id} beforeLeave={saveCheckoutDraft} />}
                     <MenuItem
                       disabled={!active}
                       label="Delete"
@@ -1388,6 +1415,7 @@ export function AdvisorApp() {
       {photoPreview && <PhotoLightbox src={photoPreview} onClose={() => setPhotoPreview(null)} />}
       {paywallOpen && trial && !unlimited && (
         <Paywall
+          beforeLeave={saveCheckoutDraft}
           initialPlan={returnPlan}
           onClose={() => setPaywallOpen(false)}
         />
@@ -1539,11 +1567,13 @@ function Rail({
 }
 
 function Paywall({
+  beforeLeave,
   onClose,
   initialPlan,
 }: {
   onClose: () => void;
   initialPlan: "monthly" | "annual";
+  beforeLeave: () => void;
 }) {
   const currentUser = useCurrentUser();
   const needsSignIn = authEnabled && !currentUser;
@@ -1593,7 +1623,7 @@ function Paywall({
           ))}
         </ul>
         <div className="mt-5">
-          <MembershipPlans initialPlan={initialPlan} needsSignIn={needsSignIn} />
+          <MembershipPlans beforeLeave={beforeLeave} initialPlan={initialPlan} needsSignIn={needsSignIn} />
         </div>
       </div>
     </div>
