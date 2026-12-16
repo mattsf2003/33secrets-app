@@ -1,12 +1,19 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { ArrowLeft, ShieldCheck, UserPlus } from "lucide-react";
+import {
+  ArrowLeft,
+  ShieldCheck,
+  SlidersHorizontal,
+  UserPlus,
+  Users,
+} from "lucide-react";
+import { ApplicationSettings } from "@/components/application-settings";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { hasPermission, type Role } from "@/lib/auth/permissions";
 import type { Administrator } from "@/lib/auth/roles.server";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 
 export const Route = createFileRoute("/admin")({
-  head: () => ({ meta: [{ title: "Administrator access | 33 SECRETS" }] }),
+  head: () => ({ meta: [{ title: "Administration | 33 SECRETS" }] }),
   server: {
     handlers: {
       GET: async ({ next }) => {
@@ -46,7 +53,63 @@ function AdminPage() {
       </a>
     );
   }
-  return <AccessManager key={user.id} currentId={user.id} />;
+  return <Dashboard key={user.id} currentId={user.id} />;
+}
+
+function Dashboard({ currentId }: { currentId: string }) {
+  const [section, setSection] = useState<"settings" | "access">("settings");
+  const sections = [
+    { id: "settings", name: "Settings", icon: SlidersHorizontal },
+    { id: "access", name: "Administrators", icon: Users },
+  ] as const;
+  return (
+    <main className="min-h-dvh bg-[#09090b] text-fg">
+      <header className="border-b border-white/10 bg-canvas">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-5 py-3 sm:px-10">
+          <div className="flex items-center gap-2">
+            <img
+              src="/emblem-gloss.jpg"
+              alt=""
+              className="size-10 object-contain"
+            />
+            <span className="impact-title text-xl sm:text-2xl">33 Secrets</span>
+          </div>
+          <a
+            className="flex min-h-11 items-center gap-2 text-sm text-muted hover:text-white"
+            href="/"
+          >
+            <ArrowLeft className="size-4" /> Back to advisor
+          </a>
+        </div>
+      </header>
+      <div className="mx-auto max-w-5xl px-5 py-8 sm:px-10 sm:py-12">
+        <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">
+          Administration
+        </h1>
+        <nav
+          aria-label="Administration"
+          className="mt-5 mb-7 flex gap-6 border-b border-white/15 sm:gap-9"
+        >
+          {sections.map(({ id, name, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={section === id}
+              onClick={() => setSection(id)}
+              className="-mb-px flex min-h-12 items-center gap-2 border-b-2 border-transparent text-sm font-semibold text-muted hover:text-white aria-pressed:border-gold aria-pressed:text-gold-light"
+            >
+              <Icon className="size-4" aria-hidden="true" />
+              {name}
+            </button>
+          ))}
+        </nav>
+        <div hidden={section !== "settings"}>
+          <ApplicationSettings />
+        </div>
+        {section === "access" && <AccessManager currentId={currentId} />}
+      </div>
+    </main>
+  );
 }
 
 type RoleChange = Pick<Administrator, "id" | "email"> & { role: Role };
@@ -141,25 +204,11 @@ function AccessManager({ currentId }: { currentId: string }) {
   }
 
   return (
-    <main className="mx-auto min-h-dvh max-w-5xl px-5 py-6 text-fg sm:px-10 sm:py-10">
-      <header className="flex items-center justify-between gap-4">
-        <a
-          className="flex min-h-11 items-center gap-2 text-sm text-muted hover:text-white"
-          href="/"
-        >
-          <ArrowLeft className="size-4" /> Back to advisor
-        </a>
-        <span className="impact-title text-2xl">33 Secrets</span>
-      </header>
-      <div className="mt-10 border-b border-gold/35 pb-7">
-        <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">
-          Administrator access
-        </h1>
-        <p className="mt-3 max-w-2xl text-sm text-muted">
-          Administrators can grant or remove access for other accounts. Only
-          grant access to people you trust.
-        </p>
-      </div>
+    <>
+      <p className="max-w-2xl text-sm text-muted">
+        Administrators can change application settings and manage access for
+        other accounts. Only grant access to people you trust.
+      </p>
       {error && (
         <p
           ref={feedback}
@@ -310,6 +359,6 @@ function AccessManager({ currentId }: { currentId: string }) {
           </section>
         </div>
       )}
-    </main>
+    </>
   );
 }

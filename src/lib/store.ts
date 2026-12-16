@@ -1,5 +1,4 @@
 import type { Attachment } from "@/lib/attachments";
-import { FREE_RESPONSE_CAP } from "@/lib/free-responses";
 import { EMPTY_MEMORY, type MemoryProfile } from "@/lib/memory";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -54,8 +53,6 @@ type AdvisorState = Persisted & {
   togglePin: (id: string) => void;
   deleteThread: (id: string) => void;
 };
-
-export { FREE_RESPONSE_CAP };
 
 export function rollScriptureInterval(): number {
   return 7 + Math.floor(Math.random() * 5);
@@ -387,6 +384,6 @@ export const useAdvisor = create<AdvisorState>()(
   ),
 );
 
-export function canAsk(plan: PlanId, freeUsed: number): boolean {
-  return plan !== "none" || freeUsed < FREE_RESPONSE_CAP;
+export function canAsk(plan: PlanId, freeUsed: number, cap: number): boolean {
+  return plan !== "none" || freeUsed < cap;
 }

@@ -44,7 +44,8 @@ import { cn } from "@/lib/cn";
 import { memoryForPrompt, mergeMemory, EMPTY_MEMORY, type MemoryProfile } from "@/lib/memory";
 import { maskOnBoundary, maskProfanity } from "@/lib/profanity";
 import { readAloud, stopReading } from "@/lib/readAloud";
-import { FREE_RESPONSE_CAP } from "@/lib/free-responses";
+import { remainingResponses, trialLabel } from "@/lib/free-responses";
+import { useTrialLimit } from "@/lib/use-trial-limit";
 import { useVoiceCapture } from "@/lib/voiceCapture";
 import {
   asksAboutFaith,
@@ -393,7 +394,8 @@ export function AdvisorApp() {
   const voice = useVoiceCapture(writeVoice, readVoice, (audioBase64) => transcribe({ data: { audioBase64 } }));
 
   const active = threads.find((thread) => thread.id === activeId) ?? null;
-  const remaining = Math.max(0, FREE_RESPONSE_CAP - freeUsed);
+  const { cap, failed: trialError, refresh: refreshTrial } = useTrialLimit();
+  const remaining = cap === undefined ? undefined : remainingResponses(cap, freeUsed);
   const showEmblem = !active && draft.trim().length === 0 && attachments.length === 0 && !editing;
 
   useEffect(() => {
@@ -449,7 +451,12 @@ export function AdvisorApp() {
 
   function openPaywallIfNeeded(): boolean {
     const state = useAdvisor.getState();
-    if (canAsk(state.plan, state.freeUsed)) return false;
+    if (state.plan === "none" && cap === undefined) {
+      if (trialError) void refreshTrial();
+      toast("Checking your free responses. Please try again in a moment.");
+      return true;
+    }
+    if (canAsk(state.plan, state.freeUsed, cap ?? 0)) return false;
     setPaywallOpen(true);
     return true;
   }
@@ -1178,7 +1185,13 @@ export function AdvisorApp() {
         <div className="composer-dock shrink-0 px-3 pt-2 pb-4">
           {plan === "none" && (
             <p className="free-preview pb-2 text-center tabular-nums">
-              {remaining} of {FREE_RESPONSE_CAP} free responses left
+              {cap !== undefined && remaining !== undefined ? (
+                trialLabel(cap, remaining)
+              ) : trialError ? (
+                <button type="button" className="underline" onClick={() => void refreshTrial()}>
+                  Couldn’t load free responses. Retry
+                </button>
+              ) : "Checking free responses…"}
             </p>
           )}
           {plan !== "none" && (
@@ -1436,7 +1449,7 @@ function Rail({
   threads: Thread[];
   activeId: string | null;
   plan: PlanId;
-  remaining: number;
+  remaining: number | undefined;
   onQuery: (value: string) => void;
   onClose: () => void;
   onNew: () => void;
@@ -1492,7 +1505,9 @@ function Rail({
       </div>
       <div className="border-t border-line px-4 py-3 text-xs text-muted">
         <UserButton />
-        {plan === "none" ? `${remaining} free responses left` : plan === "annual" ? "Annual member preview" : "Monthly member preview"}
+        {plan === "none"
+          ? remaining !== undefined && `${remaining} free ${remaining === 1 ? "response" : "responses"} left`
+          : plan === "annual" ? "Annual member preview" : "Monthly member preview"}
       </div>
     </>
   );

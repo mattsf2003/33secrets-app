@@ -13,7 +13,9 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AdminRouteImport } from './routes/admin'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
+import { Route as ApiTrialRouteImport } from './routes/api/trial'
 import { Route as ApiAdminRolesRouteImport } from './routes/api/admin/roles'
+import { Route as ApiAdminSettingsRouteImport } from './routes/api/admin/settings'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 
 const IndexRoute = IndexRouteImport.update({
@@ -36,9 +38,19 @@ const ApiHealthRoute = ApiHealthRouteImport.update({
   path: '/api/health',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiTrialRoute = ApiTrialRouteImport.update({
+  id: '/api/trial',
+  path: '/api/trial',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiAdminRolesRoute = ApiAdminRolesRouteImport.update({
   id: '/api/admin/roles',
   path: '/api/admin/roles',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiAdminSettingsRoute = ApiAdminSettingsRouteImport.update({
+  id: '/api/admin/settings',
+  path: '/api/admin/settings',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
@@ -52,7 +64,9 @@ export interface FileRoutesByFullPath {
   '/admin': typeof AdminRoute
   '/login': typeof LoginRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/trial': typeof ApiTrialRoute
   '/api/admin/roles': typeof ApiAdminRolesRoute
+  '/api/admin/settings': typeof ApiAdminSettingsRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
 export interface FileRoutesByTo {
@@ -60,7 +74,9 @@ export interface FileRoutesByTo {
   '/admin': typeof AdminRoute
   '/login': typeof LoginRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/trial': typeof ApiTrialRoute
   '/api/admin/roles': typeof ApiAdminRolesRoute
+  '/api/admin/settings': typeof ApiAdminSettingsRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
 export interface FileRoutesById {
@@ -69,7 +85,9 @@ export interface FileRoutesById {
   '/admin': typeof AdminRoute
   '/login': typeof LoginRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/trial': typeof ApiTrialRoute
   '/api/admin/roles': typeof ApiAdminRolesRoute
+  '/api/admin/settings': typeof ApiAdminSettingsRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
 export interface FileRouteTypes {
@@ -79,7 +97,9 @@ export interface FileRouteTypes {
     | '/admin'
     | '/login'
     | '/api/health'
+    | '/api/trial'
     | '/api/admin/roles'
+    | '/api/admin/settings'
     | '/api/auth/$'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -87,7 +107,9 @@ export interface FileRouteTypes {
     | '/admin'
     | '/login'
     | '/api/health'
+    | '/api/trial'
     | '/api/admin/roles'
+    | '/api/admin/settings'
     | '/api/auth/$'
   id:
     | '__root__'
@@ -95,7 +117,9 @@ export interface FileRouteTypes {
     | '/admin'
     | '/login'
     | '/api/health'
+    | '/api/trial'
     | '/api/admin/roles'
+    | '/api/admin/settings'
     | '/api/auth/$'
   fileRoutesById: FileRoutesById
 }
@@ -104,7 +128,9 @@ export interface RootRouteChildren {
   AdminRoute: typeof AdminRoute
   LoginRoute: typeof LoginRoute
   ApiHealthRoute: typeof ApiHealthRoute
+  ApiTrialRoute: typeof ApiTrialRoute
   ApiAdminRolesRoute: typeof ApiAdminRolesRoute
+  ApiAdminSettingsRoute: typeof ApiAdminSettingsRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
 }
 
@@ -138,11 +164,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiHealthRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/trial': {
+      id: '/api/trial'
+      path: '/api/trial'
+      fullPath: '/api/trial'
+      preLoaderRoute: typeof ApiTrialRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/admin/roles': {
       id: '/api/admin/roles'
       path: '/api/admin/roles'
       fullPath: '/api/admin/roles'
       preLoaderRoute: typeof ApiAdminRolesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/admin/settings': {
+      id: '/api/admin/settings'
+      path: '/api/admin/settings'
+      fullPath: '/api/admin/settings'
+      preLoaderRoute: typeof ApiAdminSettingsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/auth/$': {
@@ -160,7 +200,9 @@ const rootRouteChildren: RootRouteChildren = {
   AdminRoute: AdminRoute,
   LoginRoute: LoginRoute,
   ApiHealthRoute: ApiHealthRoute,
+  ApiTrialRoute: ApiTrialRoute,
   ApiAdminRolesRoute: ApiAdminRolesRoute,
+  ApiAdminSettingsRoute: ApiAdminSettingsRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
 }
 export const routeTree = rootRouteImport
