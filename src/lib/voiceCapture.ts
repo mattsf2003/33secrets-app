@@ -1,340 +1,222 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { encodeSpeech, SpeechBuffer } from "./dictation";
+import { holdSpeech } from "./ttsService";
 
-type SpeechResult = {
-  isFinal: boolean;
-  0?: { transcript: string };
+type Transcribe = (audioBase64: string) => Promise<{ ok: true; text: string } | { ok: false; error: string }>;
+
+type Session = {
+  context: AudioContext;
+  stream?: MediaStream;
+  processor?: AudioWorkletNode;
+  buffer: SpeechBuffer;
+  pending: Promise<void>;
+  stopping: boolean;
+  failed: boolean;
+  heard: boolean;
+  startTimer?: number;
+  drained?: () => void;
 };
 
-type SpeechEvent = {
-  resultIndex: number;
-  results: ArrayLike<SpeechResult>;
-};
-
-type SpeechErrorEvent = { error?: string };
-
-type SpeechRec = {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  onresult: ((event: SpeechEvent) => void) | null;
-  onerror: ((event: SpeechErrorEvent) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-};
-
-type Token = { raw: string; fold: string };
-
-function recognitionCtor(): (new () => SpeechRec) | null {
-  if (typeof window === "undefined") return null;
-  const host = window as Window & {
-    SpeechRecognition?: new () => SpeechRec;
-    webkitSpeechRecognition?: new () => SpeechRec;
-  };
-  return host.SpeechRecognition || host.webkitSpeechRecognition || null;
+function releaseMic(session: Session) {
+  window.clearTimeout(session.startTimer);
+  for (const track of session.stream?.getTracks() ?? []) {
+    track.onended = null;
+    track.stop();
+  }
+  session.stream = undefined;
 }
 
-function release(recog: SpeechRec | null) {
-  if (!recog) return;
-  recog.onresult = null;
-  recog.onerror = null;
-  recog.onend = null;
-  try {
-    recog.abort();
-  } catch {
-    try {
-      recog.stop();
-    } catch {
-      /* Already stopped. */
+export function useVoiceCapture(
+  writeBox: (full: string) => void,
+  readBox: () => string,
+  transcribe: Transcribe,
+) {
+  const current = useRef<Session | null>(null);
+  const [phase, setPhase] = useState<"idle" | "starting" | "listening" | "finishing">("idle");
+  const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
+
+  const cancel = useCallback(() => {
+    const session = current.current;
+    if (!session) return;
+    current.current = null;
+    releaseMic(session);
+    session.drained?.();
+    if (session.processor) {
+      session.processor.port.close();
+      session.processor.disconnect();
     }
-  }
-}
-
-function normalize(value: string): string {
-  return value.replace(/\s+/g, " ").trim();
-}
-
-function tokenize(value: string): Token[] {
-  return normalize(value)
-    .split(" ")
-    .filter(Boolean)
-    .map((raw) => ({
-      raw,
-      fold: raw
-        .toLowerCase()
-        .replace(/['’]/g, "")
-        .replace(/[^a-z0-9]/g, ""),
-    }))
-    .filter((token) => token.fold);
-}
-
-function joined(tokens: Token[]): string {
-  return tokens.map((token) => token.fold).join(" ");
-}
-
-/**
- * Words in `incoming` that are not already the tail of `existing`.
- * A restarted Android session often replays the last sentence; that replay is dropped.
- * An extended phrase keeps only the new tail ("...leaving" + "...leaving now" => "now").
- */
-export function novelTail(existing: string, incoming: string): string {
-  const next = tokenize(incoming);
-  if (!next.length) return "";
-  const have = tokenize(existing);
-  if (!have.length) return next.map((token) => token.raw).join(" ");
-
-  const haveFold = joined(have);
-  const nextFold = joined(next);
-  if (!nextFold || haveFold === nextFold || haveFold.endsWith(` ${nextFold}`)) return "";
-
-  const extraFrom = (count: number) => {
-    const extra = next.slice(count);
-    if (!extra.length) return "";
-    const extraFold = joined(extra);
-    if (!extraFold || extraFold === haveFold || haveFold.endsWith(` ${extraFold}`)) return "";
-    if (extraFold.startsWith(`${haveFold} `)) return extraFrom(count + have.length);
-    return extra.map((token) => token.raw).join(" ");
-  };
-
-  if (nextFold.startsWith(`${haveFold} `)) return extraFrom(have.length);
-
-  const max = Math.min(have.length, next.length);
-  for (let count = max; count >= 2; count -= 1) {
-    if (joined(have.slice(-count)) === joined(next.slice(0, count))) return extraFrom(count);
-  }
-
-  if (next.length >= 3) {
-    const tail = joined(have.slice(-32));
-    const padded = ` ${tail} `;
-    if (padded.includes(` ${nextFold} `)) return "";
-  }
-
-  return next.map((token) => token.raw).join(" ");
-}
-
-export function appendNovel(existing: string, incoming: string): string {
-  const addition = novelTail(existing, incoming);
-  if (!addition) return normalize(existing);
-  return normalize(`${existing} ${addition}`);
-}
-
-function finalsOf(event: SpeechEvent): string {
-  let merged = "";
-  for (let index = 0; index < event.results.length; index += 1) {
-    const row = event.results[index];
-    if (!row?.isFinal) continue;
-    merged = appendNovel(merged, row[0]?.transcript ?? "");
-  }
-  return merged;
-}
-
-function interimOf(event: SpeechEvent): string {
-  let merged = "";
-  const from = Number.isFinite(event.resultIndex) ? event.resultIndex : 0;
-  for (let index = Math.max(0, from); index < event.results.length; index += 1) {
-    const row = event.results[index];
-    if (!row || row.isFinal) continue;
-    merged = appendNovel(merged, row[0]?.transcript ?? "");
-  }
-  return merged;
-}
-
-function segmentedCapture(): boolean {
-  return typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-}
-
-export function useVoiceCapture(writeBox: (full: string) => void, readBox: () => string) {
-  const [listening, setListening] = useState(false);
-  const writeRef = useRef(writeBox);
-  const readRef = useRef(readBox);
-  const recogRef = useRef<SpeechRec | null>(null);
-  const isManualListeningRef = useRef(false);
-  const baseRef = useRef("");
-  const committedTextRef = useRef("");
-  const sessionFinalRef = useRef("");
-  const currentInterimTextRef = useRef("");
-  const restartTimerRef = useRef(0);
-  const fallbackTimerRef = useRef(0);
-  const delayRef = useRef(180);
-  const segmentRef = useRef(0);
-  const closedSegmentRef = useRef(0);
-  const lastWrittenRef = useRef("");
-  const warnedRef = useRef(false);
-  writeRef.current = writeBox;
-  readRef.current = readBox;
-
-  const spokenNow = useCallback(
-    () => appendNovel(appendNovel(committedTextRef.current, sessionFinalRef.current), currentInterimTextRef.current),
-    [],
-  );
-
-  const publish = useCallback(() => {
-    const full = normalize(`${baseRef.current} ${spokenNow()}`);
-    if (full === lastWrittenRef.current) return;
-    lastWrittenRef.current = full;
-    writeRef.current(full);
-  }, [spokenNow]);
-
-  const clearRestart = useCallback(() => {
-    if (restartTimerRef.current) window.clearTimeout(restartTimerRef.current);
-    if (fallbackTimerRef.current) window.clearTimeout(fallbackTimerRef.current);
-    restartTimerRef.current = 0;
-    fallbackTimerRef.current = 0;
+    if (session.context.state !== "closed") void session.context.close();
+    holdSpeech(false);
+    setAnalyser(null);
+    setPhase("idle");
   }, []);
 
-  const commitSession = useCallback(() => {
-    committedTextRef.current = spokenNow();
-    sessionFinalRef.current = "";
-    currentInterimTextRef.current = "";
-    publish();
-  }, [publish, spokenNow]);
-
-  const beginSegment = useCallback(() => {
-    const recog = recogRef.current;
-    if (!recog || !isManualListeningRef.current) return;
-    if (restartTimerRef.current) return;
-    commitSession();
-    segmentRef.current += 1;
-    const segment = segmentRef.current;
-    sessionFinalRef.current = "";
-    currentInterimTextRef.current = "";
-    try {
-      recog.start();
-    } catch {
-      if (closedSegmentRef.current === segment) return;
-      closedSegmentRef.current = segment;
-      delayRef.current = Math.min(900, delayRef.current + 220);
-      restartTimerRef.current = window.setTimeout(() => {
-        restartTimerRef.current = 0;
-        if (isManualListeningRef.current) beginSegment();
-      }, delayRef.current);
-    }
-  }, [commitSession]);
-
-  const finishSegment = useCallback(
-    (segment: number) => {
-      if (!isManualListeningRef.current) return;
-      if (closedSegmentRef.current === segment) return;
-      closedSegmentRef.current = segment;
-      if (fallbackTimerRef.current) {
-        window.clearTimeout(fallbackTimerRef.current);
-        fallbackTimerRef.current = 0;
-      }
-      commitSession();
-      if (restartTimerRef.current) return;
-      restartTimerRef.current = window.setTimeout(() => {
-        restartTimerRef.current = 0;
-        if (!isManualListeningRef.current) return;
-        beginSegment();
-      }, delayRef.current);
-    },
-    [beginSegment, commitSession],
-  );
-
-  const stop = useCallback(
-    (_commit = true) => {
-      isManualListeningRef.current = false;
-      clearRestart();
-      commitSession();
-      const recog = recogRef.current;
-      recogRef.current = null;
-      release(recog);
-      setListening(false);
-    },
-    [clearRestart, commitSession],
-  );
-
-  const onMicTap = useCallback(() => {
-    if (isManualListeningRef.current) {
-      stop(true);
-      return;
-    }
-    const Ctor = recognitionCtor();
-    if (!Ctor) {
-      toast("Dictation needs a browser that supports speech recognition.");
-      isManualListeningRef.current = false;
-      setListening(false);
-      return;
-    }
-    clearRestart();
-    const prior = recogRef.current;
-    recogRef.current = null;
-    release(prior);
-    baseRef.current = normalize(readRef.current());
-    committedTextRef.current = "";
-    sessionFinalRef.current = "";
-    currentInterimTextRef.current = "";
-    lastWrittenRef.current = baseRef.current;
-    delayRef.current = 180;
-    warnedRef.current = false;
-    closedSegmentRef.current = 0;
-    segmentRef.current = 1;
-    const segment = segmentRef.current;
-    const recog = new Ctor();
-    recog.lang = "en-US";
-    recog.interimResults = true;
-    recog.continuous = !segmentedCapture();
-    recog.onresult = (event) => {
-      if (!isManualListeningRef.current || recogRef.current !== recog) return;
-      delayRef.current = 180;
-      sessionFinalRef.current = finalsOf(event);
-      currentInterimTextRef.current = novelTail(
-        appendNovel(committedTextRef.current, sessionFinalRef.current),
-        interimOf(event),
-      );
-      publish();
-    };
-    recog.onerror = (event) => {
-      if (recogRef.current !== recog || !isManualListeningRef.current) return;
-      const code = event.error ?? "";
-      if ((code === "not-allowed" || code === "service-not-allowed") && !warnedRef.current) {
-        warnedRef.current = true;
-        toast("Microphone permission is blocked.");
-      }
-      if (code === "aborted") return;
-      if (fallbackTimerRef.current || closedSegmentRef.current === segmentRef.current) return;
-      const openSegment = segmentRef.current;
-      fallbackTimerRef.current = window.setTimeout(() => {
-        fallbackTimerRef.current = 0;
-        finishSegment(openSegment);
-      }, 450);
-    };
-    recog.onend = () => {
-      if (recogRef.current !== recog) return;
-      finishSegment(segmentRef.current);
-    };
-    recogRef.current = recog;
-    isManualListeningRef.current = true;
-    setListening(true);
-    try {
-      recog.start();
-    } catch {
-      isManualListeningRef.current = false;
-      recogRef.current = null;
-      release(recog);
-      setListening(false);
-      toast("The microphone did not start. Try the dictation button again.");
-    }
-  }, [clearRestart, finishSegment, publish, stop]);
-
   useEffect(() => {
+    window.addEventListener("pagehide", cancel);
     return () => {
-      isManualListeningRef.current = false;
-      clearRestart();
-      release(recogRef.current);
-      recogRef.current = null;
+      window.removeEventListener("pagehide", cancel);
+      cancel();
     };
-  }, [clearRestart]);
+  }, [cancel]);
+
+  function enqueue(session: Session, frames?: Int16Array[]) {
+    if (!frames || current.current !== session) return;
+    session.heard = true;
+    // Keep results in speech order even if another phrase finishes while a
+    // request is running. Read the latest draft so typed edits survive.
+    session.pending = session.pending.then(async () => {
+      if (current.current !== session) return;
+      try {
+        const result = await transcribe(encodeSpeech(frames));
+        if (current.current !== session) return;
+        if (result.ok) {
+          const draft = readBox();
+          const space = draft && !/\s$/.test(draft) ? " " : "";
+          writeBox(draft + space + result.text.trim());
+          return;
+        }
+        toast(result.error);
+      } catch {
+        if (current.current !== session) return;
+        toast("Part of your dictation could not be transcribed. Check your draft.");
+      }
+      // Never automatically send an incomplete prompt.
+      session.failed = true;
+    });
+  }
+
+  async function stop(): Promise<boolean> {
+    const session = current.current;
+    if (!session || session.stopping) return false;
+    session.stopping = true;
+    releaseMic(session);
+    const processor = session.processor;
+    if (!processor) {
+      cancel();
+      return false;
+    }
+    setPhase("finishing");
+    setAnalyser(null);
+    // Drain the last partial frame. A suspended audio context cannot reply.
+    await new Promise<void>((resolve) => {
+      const timer = window.setTimeout(resolve, 250);
+      session.drained = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      processor.port.postMessage("finish");
+    });
+    if (current.current !== session) return false;
+    processor.port.close();
+    if (session.context.state !== "closed") void session.context.close();
+    enqueue(session, session.buffer.flush());
+    await session.pending;
+    if (current.current !== session) return false;
+    if (!session.heard && !readBox().trim()) toast("No speech detected. Try dictating again.");
+    cancel();
+    return !session.failed;
+  }
+
+  async function start() {
+    if (current.current) return;
+    if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext || !window.AudioWorkletNode) {
+      toast("Dictation needs a supported browser and a secure connection.");
+      return;
+    }
+
+    let context: AudioContext;
+    try {
+      context = new AudioContext();
+    } catch {
+      toast("Audio capture is unavailable on this device.");
+      return;
+    }
+    const session: Session = {
+      context,
+      buffer: new SpeechBuffer(),
+      pending: Promise.resolve(),
+      stopping: false,
+      failed: false,
+      heard: false,
+    };
+    current.current = session;
+    holdSpeech(true);
+    setPhase("starting");
+
+    const interrupted = () => {
+      if (current.current !== session || session.stopping) return;
+      toast("Microphone interrupted. Check your draft before sending.");
+      void stop();
+    };
+    try {
+      // Resume inside the tap gesture, before awaiting the permission dialog.
+      const ready = Promise.all([
+        context.resume(),
+        context.audioWorklet.addModule("/dictation-processor.js"),
+      ]);
+      const microphone = navigator.mediaDevices
+        .getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        })
+        .then((stream) => {
+          if (current.current !== session) {
+            stream.getTracks().forEach((track) => track.stop());
+            return;
+          }
+          session.stream = stream;
+          session.startTimer = window.setTimeout(() => {
+            if (current.current !== session || session.stopping) return;
+            cancel();
+            toast("No audio received. Check your microphone and try again.");
+          }, 10000);
+          for (const track of stream.getAudioTracks()) track.onended = interrupted;
+        });
+      await Promise.all([ready, microphone]);
+      if (current.current !== session || !session.stream) return;
+
+      const source = context.createMediaStreamSource(session.stream);
+      const meter = context.createAnalyser();
+      meter.fftSize = 256;
+      const processor = new AudioWorkletNode(context, "dictation", { numberOfOutputs: 0 });
+      session.processor = processor;
+      processor.onprocessorerror = interrupted;
+      processor.port.onmessage = ({ data }: MessageEvent<Int16Array | null>) => {
+        if (current.current !== session) return;
+        if (data === null) {
+          session.drained?.();
+          return;
+        }
+        // Permission can arrive before the audio hardware is actually ready.
+        if (session.startTimer !== undefined && !session.stopping) {
+          window.clearTimeout(session.startTimer);
+          session.startTimer = undefined;
+          setAnalyser(meter);
+          setPhase("listening");
+        }
+        enqueue(session, session.buffer.push(data));
+      };
+      source.connect(meter);
+      meter.connect(processor);
+    } catch (error) {
+      if (current.current !== session) return;
+      cancel();
+      toast(
+        error instanceof DOMException && error.name === "NotAllowedError"
+          ? "Microphone permission is blocked."
+          : "The microphone did not start. Check your input device and try again.",
+      );
+    }
+  }
 
   return {
-    listening,
-    transcribing: false,
-    analyser: null as AnalyserNode | null,
-    energy: listening ? 0.85 : 0.2,
-    onMicTap,
+    listening: phase === "listening" || phase === "starting",
+    starting: phase === "starting",
+    transcribing: phase === "finishing",
+    analyser,
+    active: () => current.current !== null,
+    start,
     stop,
-    active: () => isManualListeningRef.current,
+    cancel,
   };
 }

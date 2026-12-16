@@ -24,7 +24,7 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import { askAdvisor, extractMemory, packAdvisorMessages, speakReply } from "@/lib/advisor-api";
+import { askAdvisor, extractMemory, packAdvisorMessages, speakReply, transcribeAudio } from "@/lib/advisor-api";
 import {
   MAX_ATTACHMENTS,
   attachmentLabel,
@@ -42,7 +42,6 @@ import { memoryForPrompt, mergeMemory, EMPTY_MEMORY, type MemoryProfile } from "
 import { maskOnBoundary, maskProfanity } from "@/lib/profanity";
 import { readAloud, stopReading } from "@/lib/readAloud";
 import { FREE_RESPONSE_CAP } from "@/lib/free-responses";
-import { holdSpeech } from "@/lib/ttsService";
 import { useVoiceCapture } from "@/lib/voiceCapture";
 import {
   asksAboutFaith,
@@ -336,6 +335,7 @@ export function AdvisorApp() {
   const ask = useServerFn(askAdvisor);
   const extract = useServerFn(extractMemory);
   const speak = useServerFn(speakReply);
+  const transcribe = useServerFn(transcribeAudio);
 
   const [railOpen, setRailOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -377,7 +377,7 @@ export function AdvisorApp() {
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }, []);
   const readVoice = useCallback(() => draftRef.current, []);
-  const voice = useVoiceCapture(writeVoice, readVoice);
+  const voice = useVoiceCapture(writeVoice, readVoice, (audioBase64) => transcribe({ data: { audioBase64 } }));
 
   const active = threads.find((thread) => thread.id === activeId) ?? null;
   const remaining = Math.max(0, FREE_RESPONSE_CAP - freeUsed);
@@ -632,10 +632,7 @@ export function AdvisorApp() {
 
   async function sendDraft(length: LengthMode = "auto") {
     if (pending) return;
-    if (voice.active()) {
-      voice.stop(true);
-      releaseDictation();
-    }
+    if (voice.active() && !(await voice.stop())) return;
     const text = draftRef.current.trim();
     void runAdvisor({
       text,
@@ -647,7 +644,7 @@ export function AdvisorApp() {
   }
 
   function rerun(message: ChatMessage, length: LengthMode) {
-    if (!active || pending) return;
+    if (!active || pending || voice.active()) return;
     const index = active.messages.findIndex((item) => item.id === message.id);
     const prior = [...active.messages.slice(0, index)].reverse().find((item) => item.role === "user");
     if (!prior) return;
@@ -739,10 +736,7 @@ export function AdvisorApp() {
   function saveEdit() {
     if (!editing || pending) return;
     void (async () => {
-      if (voice.active()) {
-        await voice.stop(true);
-        releaseDictation();
-      }
+      if (voice.active() && !(await voice.stop())) return;
       void runAdvisor({
         text: editing.text,
         length: "auto",
@@ -774,16 +768,10 @@ export function AdvisorApp() {
     setLimitNote("10-photo limit reached — kept the first 10");
   }
 
-  function releaseDictation() {
-    holdSpeech(false);
-  }
-
   function beginDictation() {
-    holdSpeech(true);
     stopReading();
     setSpeakingId(null);
-    voice.onMicTap();
-    if (!voice.active()) releaseDictation();
+    void voice.start();
   }
 
   async function addFiles(list: FileList | null, target: "composer" | "edit") {
@@ -870,6 +858,7 @@ export function AdvisorApp() {
         onQuery={setQuery}
         onClose={() => setRailOpen(false)}
         onNew={() => {
+          voice.cancel();
           useAdvisor.getState().openThread(null);
           setDraft("");
           draftRef.current = "";
@@ -878,6 +867,7 @@ export function AdvisorApp() {
           if (window.innerWidth < 768) setRailOpen(false);
         }}
         onOpen={(id) => {
+          if (id !== activeId) voice.cancel();
           useAdvisor.getState().openThread(id);
           if (window.innerWidth < 768) setRailOpen(false);
         }}
@@ -892,6 +882,7 @@ export function AdvisorApp() {
               <IconButton
                 label="New chat"
                 onClick={() => {
+                  voice.cancel();
                   useAdvisor.getState().openThread(null);
                   setDraft("");
                   draftRef.current = "";
@@ -1197,12 +1188,9 @@ export function AdvisorApp() {
             {(voice.listening || voice.transcribing) && (
               <ListeningBar
                 analyser={voice.analyser}
-                energy={voice.energy}
+                starting={voice.starting}
                 transcribing={voice.transcribing}
-                onStop={() => {
-                  voice.stop(true);
-                  releaseDictation();
-                }}
+                onStop={() => void voice.stop()}
               />
             )}
             <div className="composer relative flex items-end gap-1 rounded-3xl py-1 pr-1 pl-1">
@@ -1241,7 +1229,7 @@ export function AdvisorApp() {
               />
               <IconButton
                 label="Add files"
-                disabled={attachments.length >= MAX_ATTACHMENTS}
+                disabled={voice.transcribing || attachments.length >= MAX_ATTACHMENTS}
                 onClick={(event) => openAttachMenu("composer", event.currentTarget)}
               >
                 <ImagePlus className="composer-icon size-5" />
@@ -1252,6 +1240,7 @@ export function AdvisorApp() {
               <textarea
                 id="composer"
                 ref={boxRef}
+                readOnly={voice.transcribing}
                 rows={1}
                 value={draft}
                 placeholder="Ask it straight"
@@ -1275,10 +1264,10 @@ export function AdvisorApp() {
               <IconButton
                 label={voice.listening ? "Stop dictation" : "Dictate"}
                 pressed={voice.listening}
+                disabled={voice.transcribing}
                 onClick={() => {
                   if (voice.active()) {
-                    voice.onMicTap();
-                    releaseDictation();
+                    void voice.stop();
                     return;
                   }
                   beginDictation();
@@ -1289,7 +1278,7 @@ export function AdvisorApp() {
               <button
                 type="button"
                 aria-label="Send"
-                disabled={pending || (!voice.listening && !draft.trim() && attachments.length === 0)}
+                disabled={pending || voice.starting || voice.transcribing || (!voice.listening && !draft.trim() && attachments.length === 0)}
                 className="send-btn mb-0.5 flex size-11 items-center justify-center rounded-full disabled:opacity-40"
                 onClick={() => sendDraft()}
               >
@@ -1402,6 +1391,7 @@ export function AdvisorApp() {
               type="button"
               className="btn-crimson h-11 rounded-full px-4 text-sm"
               onClick={() => {
+                voice.cancel();
                 useAdvisor.getState().deleteThread(active.id);
                 setDeleteOpen(false);
               }}

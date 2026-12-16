@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Plugin } from "vite";
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -158,6 +158,17 @@ export default defineConfig(({ command, isPreview }) => ({
   },
   resolve: { tsconfigPaths: true },
   plugins: [
+    {
+      name: "advisor-gateway-env",
+      apply: "serve",
+      configResolved({ mode, envDir }) {
+        // Server functions use process.env. Keep these out of the client env.
+        const local = loadEnv(mode, envDir, "AI_");
+        for (const key of ["AI_GATEWAY_API_KEY", "AI_CHAT_MODEL", "AI_TTS_MODEL", "AI_STT_MODEL"]) {
+          if (local[key] !== undefined) process.env[key] ??= local[key];
+        }
+      },
+    },
     pgliteBootstrapPlugin(),
     // Before tanstackStart so /auth/popup never falls through to the SPA.
     authPopupPlugin(),

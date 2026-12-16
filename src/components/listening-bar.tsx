@@ -2,20 +2,15 @@ import { useEffect, useRef } from "react";
 import { Square } from "lucide-react";
 
 const BARS = 16;
-let listeningFrame = 0;
-
-export function cancelListeningFrame() {
-  if (listeningFrame) cancelAnimationFrame(listeningFrame);
-  listeningFrame = 0;
-}
 
 export function ListeningBar({
   analyser,
+  starting,
   transcribing,
   onStop,
 }: {
   analyser: AnalyserNode | null;
-  energy?: number;
+  starting: boolean;
   transcribing: boolean;
   onStop: () => void;
 }) {
@@ -37,19 +32,26 @@ export function ListeningBar({
         if (bar) bar.style.transform = `scaleY(${level})`;
       }
       frame = requestAnimationFrame(tick);
-      listeningFrame = frame;
     };
     frame = requestAnimationFrame(tick);
-    listeningFrame = frame;
-    return () => cancelListeningFrame();
+    return () => cancelAnimationFrame(frame);
   }, [analyser]);
 
   return (
     <div className="mb-2 rounded-2xl border border-gold/50 bg-canvas/80 px-3 py-2">
       <div className="flex items-center gap-3">
         <span className="listen-dot" aria-hidden="true" />
-        <p className="brand-title text-xs text-white">{transcribing ? "TRANSCRIBING..." : "LISTENING..."}</p>
-        <div className={analyser ? "flex h-8 min-w-0 flex-1 items-center justify-end gap-1" : "listen-eq flex h-8 min-w-0 flex-1 items-center justify-end gap-1"} aria-hidden="true">
+        <p role="status" className="brand-title text-xs text-white">
+          {starting ? "STARTING..." : transcribing ? "TRANSCRIBING..." : "LISTENING..."}
+        </p>
+        <div
+          className={
+            analyser
+              ? "flex h-8 min-w-0 flex-1 items-center justify-end gap-1"
+              : "listen-eq flex h-8 min-w-0 flex-1 items-center justify-end gap-1"
+          }
+          aria-hidden="true"
+        >
           {Array.from({ length: BARS }, (_, index) => (
             <span
               key={index}
@@ -60,9 +62,11 @@ export function ListeningBar({
             />
           ))}
         </div>
-        <button type="button" className="listen-stop" aria-label="Stop dictation" onClick={onStop}>
-          <Square className="size-4 fill-white" strokeWidth={0} />
-        </button>
+        {!transcribing && (
+          <button type="button" className="listen-stop" aria-label="Stop dictation" onClick={onStop}>
+            <Square className="size-4 fill-white" strokeWidth={0} />
+          </button>
+        )}
       </div>
     </div>
   );

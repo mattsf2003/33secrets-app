@@ -4,7 +4,6 @@ import { advisorSystem, withAdvisorSystem } from "@/lib/advisor-prompt";
 import { maskProfanity } from "@/lib/profanity";
 import type { MemoryProfile } from "@/lib/memory";
 
-const MODEL = "spacexai/grok-4.5";
 const PREVIEW_CAP = 40;
 const hits: number[] = [];
 
@@ -44,8 +43,8 @@ const speakSchema = z.object({
 });
 
 const transcribeSchema = z.object({
-  audioBase64: z.string().min(32).max(8_000_000),
-  mime: z.string().min(3).max(80),
+  // Up to 40 seconds of base64-encoded 16 kHz mono PCM WAV.
+  audioBase64: z.string().max(1_710_000).startsWith("UklGR").base64(),
 });
 
 type ChatContent =
@@ -179,8 +178,10 @@ async function complete(
   | { ok: false; error: string }
   | { ok: true; text: string; truncated: boolean }
 > {
-  const apiKey = process.env.AI_GATEWAY_API_KEY;
+  const apiKey = process.env.AI_GATEWAY_API_KEY?.trim();
   if (!apiKey) return { ok: false, error: "The advisor is offline in this preview. (Offline)" };
+  const model = process.env.AI_CHAT_MODEL?.trim();
+  if (!model) return { ok: false, error: "The advisor is offline. AI_CHAT_MODEL is not configured." };
   if (!allowCall()) {
     return { ok: false, error: "The advisor is catching his breath. Try again in a minute. (Error 429)" };
   }
@@ -194,7 +195,7 @@ async function complete(
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: MODEL,
+        model,
         temperature: 0.6,
         max_tokens: tokens,
         messages,
@@ -451,43 +452,48 @@ export const speakReply = createServerFn({ method: "POST" })
   })
   .handler(async ({ data }) => {
     try {
-    const apiKey = process.env.AI_GATEWAY_API_KEY;
-    if (!apiKey) return { ok: false as const, error: "Voice is offline in this preview." };
-    if (!allowCall()) return { ok: false as const, error: "Voice is busy. Try again in a minute." };
-    const text = maskProfanity(data.text).slice(0, 1400);
-    const res = await fetch("https://ai-gateway.vercel.sh/v4/ai/speech-model", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "ai-model-id": "openai/tts-1",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-      text,
-      voice: "alloy",
-      }),
-    });
-      
-    if (!res.ok) {
-      console.error("advisor tts failed", res.status);
-      return { ok: false as const, error: "Read-aloud failed." };
-    }
+      const apiKey = process.env.AI_GATEWAY_API_KEY?.trim();
+      if (!apiKey) return { ok: false as const, error: "Voice is offline in this preview." };
+      const model = process.env.AI_TTS_MODEL?.trim();
+      if (!model) return { ok: false as const, error: "AI_TTS_MODEL is not configured." };
+      if (!allowCall()) return { ok: false as const, error: "Voice is busy. Try again in a minute." };
+      const text = maskProfanity(data.text).slice(0, 1400);
+      const res = await fetch("https://ai-gateway.vercel.sh/v4/ai/speech-model", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          // Gateway v4 speech uses the AI SDK protocol, unlike Chat Completions.
+          "ai-gateway-protocol-version": "0.0.1",
+          "ai-speech-model-specification-version": "4",
+          "ai-model-id": model,
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({ text, voice: "alloy" }),
+        signal: AbortSignal.timeout(30_000),
+      });
 
-    const contentType = res.headers.get("content-type") ?? "";
-      if (contentType.includes("application/json")) {
-        const body = (await res.json()) as { audio?: string; url?: string };
-        if (body.audio) {
-          return { ok: true as const, audioBase64: body.audio, mime: "audio/mpeg" };
-        }
-        if (body.url) {
-          return { ok: true as const, audioUrl: body.url };
-        }
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        // Provider messages can echo private text. Only log diagnostic identifiers.
+        console.error("advisor tts failed", {
+          status: res.status,
+          model,
+          type: body?.error?.type,
+          code: body?.error?.code,
+          requestId: res.headers.get("x-vercel-id"),
+        });
+        return { ok: false as const, error: "Read-aloud failed." };
       }
-      return { ok: false as const, error: "Read-aloud failed." };
-    }
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    if (!bytes.length) return { ok: false as const, error: "Read-aloud failed." };
-    return { ok: true as const, audioBase64: bytesToBase64(bytes), mime: contentType || "audio/mpeg" };
+
+      const contentType = res.headers.get("content-type") ?? "";
+      if (contentType.includes("application/json")) {
+        const body = (await res.json()) as { audio?: string };
+        if (!body.audio) return { ok: false as const, error: "Read-aloud failed." };
+        return { ok: true as const, audioBase64: body.audio, mime: "audio/mpeg" };
+      }
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (!bytes.length) return { ok: false as const, error: "Read-aloud failed." };
+      return { ok: true as const, audioBase64: bytesToBase64(bytes), mime: contentType || "audio/mpeg" };
     } catch (error) {
       console.error("advisor tts failed", error);
       return { ok: false as const, error: "Read-aloud failed." };
@@ -501,34 +507,32 @@ export const transcribeAudio = createServerFn({ method: "POST" })
     return parsed.data;
   })
   .handler(async ({ data }) => {
-    const apiKey = process.env.AI_GATEWAY_API_KEY;
-    if (!apiKey) return { ok: false as const, error: "Transcription is offline in this preview." };
-    if (!allowCall()) return { ok: false as const, error: "Transcription is busy. Try again in a minute." };
-    const binary = Uint8Array.from(atob(data.audioBase64), (char) => char.charCodeAt(0));
-    const mime = data.mime.split(";")[0] || "audio/mp4";
-    const ext = mime.includes("ogg") ? "ogg" : mime.includes("wav") ? "wav" : mime.includes("mpeg") ? "mp3" : "m4a";
-    const form = new FormData();
-    form.append("language", "en");
-    form.append("format", "true");
-    form.append("file", new Blob([binary], { type: mime }), `dictation.${ext}`);
-    let res: Response;
+    const apiKey = process.env.AI_GATEWAY_API_KEY?.trim();
+    const model = process.env.AI_STT_MODEL?.trim();
+    if (!apiKey || !model) return { ok: false as const, error: "Dictation is not configured." };
+    if (!allowCall()) return { ok: false as const, error: "Transcription is busy. Check your draft." };
     try {
-      res = await fetch("https://api.x.ai/v1/stt", {
+      const response = await fetch("https://ai-gateway.vercel.sh/v4/ai/transcription-model", {
         method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}` },
-        body: form,
-        signal: AbortSignal.timeout(60_000),
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + apiKey,
+          "ai-gateway-protocol-version": "0.0.1",
+          "ai-transcription-model-specification-version": "4",
+          "ai-model-id": model,
+        },
+        body: JSON.stringify({ audio: data.audioBase64, mediaType: "audio/wav" }),
+        signal: AbortSignal.timeout(30_000),
       });
+      if (!response.ok) {
+        console.error("advisor transcription failed", response.status, response.headers.get("x-vercel-id"));
+        return { ok: false as const, error: "Transcription failed. Check your draft before sending." };
+      }
+      const body = (await response.json()) as { text?: string };
+      const text = body.text?.trim();
+      if (!text) return { ok: false as const, error: "No speech was recognized. Check your draft." };
+      return { ok: true as const, text: maskProfanity(text) };
     } catch {
-      return { ok: false as const, error: "Transcription could not be reached." };
+      return { ok: false as const, error: "Transcription could not be reached. Check your draft." };
     }
-    if (!res.ok) {
-      console.error("advisor stt failed", res.status);
-      return { ok: false as const, error: "Transcription failed. Your typed text is still in the box." };
-    }
-    const body = (await res.json()) as { text?: string };
-    const text = body.text?.trim() ?? "";
-    if (!text) return { ok: false as const, error: "Nothing was picked up in that recording." };
-    return { ok: true as const, text: maskProfanity(text) };
   });
-

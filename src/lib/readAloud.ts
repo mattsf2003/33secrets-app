@@ -97,7 +97,6 @@ export async function readAloud(
       onEnd();
       return;
     }
-    if (index + 1 < chunks.length) void load(index + 1);
     const result = cache.get(index) ?? (await load(index));
     if (mine !== token || speechIsHeld()) return;
     if (!result.ok) {
@@ -122,6 +121,10 @@ export async function readAloud(
     };
     try {
       await audio.play();
+      // Prefetch during playback, after we know the current request worked.
+      if (mine === token && !speechIsHeld() && index + 1 < chunks.length) {
+        void load(index + 1);
+      }
     } catch {
       fallback(index);
     }

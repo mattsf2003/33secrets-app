@@ -1,0 +1,8 @@
+node_modules
+.vercel/
+screenshots/
+
+# Local credentials and per-environment overrides
+.env
+.env.*
+!.env.example
