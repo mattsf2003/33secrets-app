@@ -128,6 +128,9 @@ test("server-side lifetime allowance", async (t) => {
     async () => {
       await cap(0);
       const admin = { userId: "admin" };
+      assert.equal((await trialStatus(sql, admin)).access, "trial");
+      assert.equal((await reserve(admin)).kind, "limit");
+      await sql`update "user" set "emailVerified"=true where id='admin'`;
       await sql`update trial_usage set paid_until=now()+interval '1 hour' where user_id='new'`;
       for (const owner of [admin, user]) {
         const { reservation } = await reserve(owner);

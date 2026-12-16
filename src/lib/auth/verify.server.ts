@@ -12,7 +12,12 @@ export class UnauthorizedError extends Error {
   }
 }
 
-export type VerifiedUser = { id: string; email: string; role: Role };
+export type VerifiedUser = {
+  id: string;
+  email: string;
+  emailVerified: boolean;
+  role: Role;
+};
 
 // Only the server-verified session cookie establishes a customer identity.
 export async function getSessionUser(): Promise<VerifiedUser | null> {
@@ -22,15 +27,25 @@ export async function getSessionUser(): Promise<VerifiedUser | null> {
     query: { disableCookieCache: true },
   });
   if (!session?.user) return null;
-  const { id, email, role } = session.user;
-  return { id, email, role };
+  const { id, email, emailVerified, role } = session.user;
+  return { id, email, emailVerified, role };
+}
+
+export class EmailVerificationRequired extends Error {}
+
+export async function requireVerifiedEmail() {
+  const user = await getSessionUser();
+  if (!user) throw new UnauthorizedError();
+  if (!user.emailVerified) throw new EmailVerificationRequired();
+  return user;
 }
 
 // The operation chooses the permission. A client never supplies its own role.
 export async function requirePermission(permission: AdminPermission) {
   const user = await getSessionUser();
   if (!user) throw new UnauthorizedError();
-  if (!hasPermission(user.role, permission)) throw new ForbiddenError();
+  if (!user.emailVerified || !hasPermission(user.role, permission))
+    throw new ForbiddenError();
   return user;
 }
 

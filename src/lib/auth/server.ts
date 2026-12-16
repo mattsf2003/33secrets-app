@@ -4,9 +4,10 @@ import { getPglite, getSql } from "../db";
 import { guestCookie, guestHash } from "../guest.server";
 import { claimGuest } from "../trial.server";
 import { getPostgresPool } from "../postgres.server.mjs";
-import { emailAndPasswordEnabled } from "./email-password";
+import { recoveryOptions } from "./recovery.server";
 import { roleField } from "./permissions";
 import { pgliteDialect } from "./pglite-dialect";
+import { verificationOptions } from "./verification.server";
 
 const databaseUrl = process.env.DATABASE_URL?.trim();
 const secret = process.env.BETTER_AUTH_SECRET?.trim();
@@ -44,7 +45,8 @@ function configureAuth() {
           type: "postgres" as const,
         },
     trustedOrigins: local ? localOrigins : [new URL(baseURL).origin],
-    emailAndPassword: { enabled: emailAndPasswordEnabled },
+    ...recoveryOptions,
+    ...verificationOptions,
     user: { additionalFields: { role: roleField } },
     // Only a newly registered account can inherit this browser's guest usage.
     // Signing into an existing account on a shared device never merges trials.

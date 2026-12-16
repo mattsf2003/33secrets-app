@@ -24,7 +24,7 @@ export const Route = createFileRoute("/admin")({
         const { getSessionUser } = await import("@/lib/auth/verify.server");
         const user = await getSessionUser();
         const headers = { "Cache-Control": "private, no-store" };
-        if (!user)
+        if (!user?.emailVerified)
           return new Response(null, {
             status: 302,
             headers: { ...headers, Location: "/login?from=admin" },
@@ -50,7 +50,7 @@ function AdminPage() {
         Checking your access…
       </p>
     );
-  if (!user || !hasPermission(user.role, "administrators:read")) {
+  if (!user?.emailVerified || !hasPermission(user.role, "administrators:read")) {
     return (
       <a href="/" className="block p-8">
         Administrator access required. Return to advisor

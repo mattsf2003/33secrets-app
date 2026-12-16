@@ -3,7 +3,7 @@ import {
   assertSameSiteRequest,
   CrossSiteRequestError,
 } from "./auth/isolation.server";
-import { getSessionUser, UnauthorizedError } from "./auth/verify.server";
+import { requireVerifiedEmail } from "./auth/verify.server";
 import { getSql } from "./db";
 import { resolveBillingCustomer } from "./stripe-customers.server";
 import { sandboxClient } from "./stripe-pricing.server";
@@ -24,9 +24,7 @@ export async function requireBillingUser() {
       !(!process.env.VERCEL && local(origin) && local(configured)))
   )
     throw new CrossSiteRequestError();
-  const user = await getSessionUser();
-  if (!user) throw new UnauthorizedError();
-  return user;
+  return requireVerifiedEmail();
 }
 
 export async function requireBillingCustomer(purpose: "checkout" | "portal") {

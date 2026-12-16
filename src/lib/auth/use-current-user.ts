@@ -8,6 +8,7 @@ export type AppUser = {
   role: Role;
   displayName: string | null;
   primaryEmail: string | null;
+  emailVerified: boolean;
   profileImageUrl: string | null;
 };
 
@@ -33,11 +34,21 @@ function useSessionUserState(): CurrentUserState {
   const role = data?.user.role === "admin" ? "admin" : "customer";
   const displayName = data?.user.name ?? null;
   const primaryEmail = data?.user.email ?? null;
+  const emailVerified = data?.user.emailVerified === true;
   const profileImageUrl = data?.user.image ?? null;
   const user = useMemo<AppUser | null>(
     () =>
-      id ? { id, role, displayName, primaryEmail, profileImageUrl } : null,
-    [id, role, displayName, primaryEmail, profileImageUrl],
+      id
+        ? {
+            id,
+            role,
+            displayName,
+            primaryEmail,
+            emailVerified,
+            profileImageUrl,
+          }
+        : null,
+    [id, role, displayName, primaryEmail, emailVerified, profileImageUrl],
   );
   return useMemo(() => ({ user, isPending }), [user, isPending]);
 }

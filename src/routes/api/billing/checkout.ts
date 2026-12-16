@@ -1,6 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { requireBillingUser } from "@/lib/billing.server";
-import { UnauthorizedError } from "@/lib/auth/verify.server";
+import {
+  EmailVerificationRequired,
+  UnauthorizedError,
+} from "@/lib/auth/verify.server";
 import { CrossSiteRequestError } from "@/lib/auth/isolation.server";
 import { getSql } from "@/lib/db";
 import { sandboxClient } from "@/lib/stripe-pricing.server";
@@ -51,6 +54,8 @@ async function handle({ request }: { request: Request }) {
     const sessionId = await startCheckout(sql, stripe, customer, data, origin);
     return reply({ sessionId });
   } catch (error) {
+    if (error instanceof EmailVerificationRequired)
+      return reply({ error: "Verify your email before checkout." }, 403);
     if (error instanceof UnauthorizedError)
       return reply({ error: "Sign in again to continue." }, 401);
     if (error instanceof CrossSiteRequestError)

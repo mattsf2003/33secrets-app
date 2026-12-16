@@ -168,10 +168,12 @@ function saveReturnCode(code: string) {
 export function MembershipPlans({
   initialPlan,
   needsSignIn,
+  needsVerification,
   beforeLeave,
 }: {
   initialPlan: PlanCode;
   needsSignIn: boolean;
+  needsVerification: boolean;
   beforeLeave: () => void;
 }) {
   const [selected, setSelected] = useState(initialPlan);
@@ -274,7 +276,7 @@ export function MembershipPlans({
   const covers = plans.offers?.[choice]?.byCode;
   async function begin() {
     if (!plans || busy || starting || pendingCheckout.current) return;
-    if (needsSignIn) {
+    if (needsSignIn || needsVerification) {
       beforeLeave();
       saveReturnCode(applied ? code : "");
       window.location.assign("/login?plan=" + choice);
@@ -404,7 +406,9 @@ export function MembershipPlans({
               ? "Opening checkout…"
               : needsSignIn
                 ? "Sign in to continue"
-                : "Continue to checkout"}
+                : needsVerification
+                  ? "Verify email to continue"
+                  : "Continue to checkout"}
           </button>
           {checkoutError && (
             <p role="alert" className="mt-3 text-center text-sm text-red-200">

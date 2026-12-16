@@ -1,6 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { requireBillingCustomer } from "@/lib/billing.server";
-import { getSessionUser, UnauthorizedError } from "@/lib/auth/verify.server";
+import {
+  requireVerifiedEmail,
+  EmailVerificationRequired,
+  UnauthorizedError,
+} from "@/lib/auth/verify.server";
 import {
   assertSameSiteRequest,
   CrossSiteRequestError,
@@ -29,8 +33,7 @@ async function handle({ request }: { request: Request }) {
     if (url.search || (request.method === "POST" && (await request.text())))
       return reply({ error: "Unexpected billing parameters." }, 400);
     if (request.method === "GET") {
-      const user = await getSessionUser();
-      if (!user) throw new UnauthorizedError();
+      const user = await requireVerifiedEmail();
       return reply(await billingSummary(await getSql(), user.id));
     }
     const { stripe, customerId } = await requireBillingCustomer("portal");
@@ -38,6 +41,8 @@ async function handle({ request }: { request: Request }) {
       url: await createPortalSession(stripe, customerId, url.origin),
     });
   } catch (error) {
+    if (error instanceof EmailVerificationRequired)
+      return reply({ error: "Verify your email to manage billing." }, 403);
     if (error instanceof UnauthorizedError)
       return reply({ error: "Sign in again to manage billing." }, 401);
     if (error instanceof CrossSiteRequestError)

@@ -1,14 +1,24 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { ArrowLeft, Eye, EyeOff } from "lucide-react";
+import { createFileRoute, useLocation } from "@tanstack/react-router";
+import { ArrowLeft, Eye, EyeOff, CheckCircle2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { authClient, authEnabled } from "@/lib/auth/client";
 import { UserButton } from "@/lib/auth/gates";
 import { BillingPortal } from "@/components/billing-portal";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
+import {
+  accountDestination,
+  verificationCallback,
+} from "@/lib/auth/verification";
+import { VerifyEmail } from "@/components/verify-email";
 
 export const Route = createFileRoute("/login")({
   component: Login,
-  head: () => ({ meta: [{ title: "Sign in | 33 SECRETS" }] }),
+  head: () => ({
+    meta: [
+      { title: "Sign in | 33 SECRETS" },
+      { name: "referrer", content: "no-referrer" },
+    ],
+  }),
 });
 
 const inputStyle =
@@ -16,6 +26,11 @@ const inputStyle =
 
 function Login() {
   const { user, isPending } = useCurrentUserState();
+  const search = new URLSearchParams(
+    useLocation({ select: (location) => location.searchStr }),
+  );
+  const returned = search.get("verification") === "complete";
+  const destination = accountDestination(search, user?.role === "admin");
   const [register, setRegister] = useState(false);
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -32,8 +47,22 @@ function Login() {
     setBusy(true);
     setError("");
     try {
+      let deliveryFailed = false;
       const result = register
-        ? await authClient.signUp.email({ name, email, password })
+        ? await authClient.signUp.email(
+            {
+              name,
+              email,
+              password,
+              callbackURL: verificationCallback(search),
+            },
+            {
+              onResponse({ response }) {
+                deliveryFailed =
+                  response.headers.get("x-verification-delivery") === "failed";
+              },
+            },
+          )
         : await authClient.signIn.email({ email, password });
       if (result.error) {
         if (result.error.status === 429)
@@ -48,22 +77,17 @@ function Login() {
         setBusy(false);
         return;
       }
-      const search = new URLSearchParams(window.location.search);
-      if (
-        search.get("from") === "admin" &&
-        result.data?.user.role === "admin"
-      ) {
-        window.location.replace("/admin");
+      if (!result.data?.user.emailVerified) {
+        search.delete("error");
+        search.set(
+          "verification",
+          register ? (deliveryFailed ? "failed" : "sent") : "pending",
+        );
+        window.location.replace("/login?" + search);
         return;
       }
-      const checkout = search.get("checkout");
-      if (checkout && /^cs_test_[a-zA-Z0-9]+$/.test(checkout)) {
-        window.location.replace("/checkout?session_id=" + checkout);
-        return;
-      }
-      const plan = search.get("plan");
       window.location.replace(
-        plan === "monthly" || plan === "annual" ? "/#plans-" + plan : "/",
+        accountDestination(search, result.data.user.role === "admin"),
       );
     } catch {
       setError("Could not connect. Check your connection and try again.");
@@ -94,26 +118,74 @@ function Login() {
           <p role="status">Checking your session…</p>
         ) : user && !busy ? (
           <>
-            <h1 className="mb-3 text-2xl font-semibold">Your account</h1>
-            <dl className="space-y-3 rounded-xl border border-gold/30 bg-surface p-4 text-sm">
-              <div>
-                <dt className="text-muted">Email</dt>
-                <dd className="break-all">{user.primaryEmail}</dd>
-              </div>
-              <div>
-                <dt className="text-muted">Account ID</dt>
-                <dd className="select-all break-all font-mono">{user.id}</dd>
-              </div>
-              <div>
-                <dt className="text-muted">Role</dt>
-                <dd>{user.role === "admin" ? "Administrator" : "Customer"}</dd>
-              </div>
-            </dl>
-            <BillingPortal key={user.id} />
-            <UserButton />
+            {!user.emailVerified ? (
+              <VerifyEmail key={user.id} user={user} search={search} />
+            ) : (
+              <>
+                <h1 className="mb-3 flex items-center gap-2 text-2xl font-semibold">
+                  {returned && <CheckCircle2 className="text-gold-light" />}
+                  {returned ? "Email verified" : "Your account"}
+                </h1>
+                {(returned || destination !== "/") && (
+                  <div className="mb-6">
+                    {destination.startsWith("/#plans-") && (
+                      <p className="mb-4 text-sm text-muted">
+                        If you applied a promo code, return to your original tab
+                        to keep it.
+                      </p>
+                    )}
+                    <a
+                      href={destination}
+                      className="btn-crimson flex min-h-12 items-center justify-center rounded-full text-sm font-semibold"
+                    >
+                      {destination === "/admin"
+                        ? "Continue to administration"
+                        : destination === "/"
+                          ? "Return to advisor"
+                          : destination.startsWith("/checkout")
+                            ? "Resume checkout"
+                            : "Review " + search.get("plan") + " plan"}
+                    </a>
+                  </div>
+                )}
+              </>
+            )}
+            <details open={user.emailVerified} className="mb-2">
+              <summary className="cursor-pointer py-3 text-sm text-muted">
+                Account details
+              </summary>
+              <dl className="space-y-3 rounded-xl border border-gold/30 bg-surface p-4 text-sm">
+                <div>
+                  <dt className="text-muted">Email</dt>
+                  <dd className="break-all">{user.primaryEmail}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted">Account ID</dt>
+                  <dd className="select-all break-all font-mono">{user.id}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted">Role</dt>
+                  <dd>
+                    {user.role === "admin" ? "Administrator" : "Customer"}
+                  </dd>
+                </div>
+              </dl>
+            </details>
+            {user.emailVerified && <BillingPortal key={user.id} />}
+            <UserButton accountPage />
           </>
         ) : (
           <form method="post" onSubmit={submit} className="space-y-5">
+            {returned && (
+              <p
+                role="status"
+                className="rounded-xl border border-gold/30 bg-surface p-4 text-sm"
+              >
+                {search.has("error")
+                  ? "This link has expired or is invalid. Sign in to request another email."
+                  : "Sign in to continue, or return to the tab where you requested verification."}
+              </p>
+            )}
             <h1 className="text-center text-2xl font-semibold">
               {register ? "Create your account" : "Sign in"}
             </h1>
@@ -166,6 +238,16 @@ function Login() {
                 )}
               </button>
             </div>
+            {!register && (
+              <div className="-mt-3 text-right">
+                <a
+                  href="/forgot-password"
+                  className="inline-flex min-h-11 items-center text-sm font-semibold text-gold-light hover:underline"
+                >
+                  Forgot password?
+                </a>
+              </div>
+            )}
             {register && (
               <p className="-mt-3 text-xs text-muted">
                 Use at least 8 characters.

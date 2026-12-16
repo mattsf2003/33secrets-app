@@ -62,20 +62,32 @@ export function SignInButtons() {
   );
 }
 
-export function UserButton() {
+export function UserButton({
+  accountPage = false,
+}: { accountPage?: boolean } = {}) {
   const [signingOut, setSigningOut] = useState(false);
   const { user, isPending } = useCurrentUserState();
   if (isPending) return null;
   if (!user) return <SignInButtons />;
   return (
     <>
-      {hasPermission(user.role, "administrators:read") && (
+      {!user.emailVerified && !accountPage ? (
         <a
-          href="/admin"
+          href="/login"
           className="flex min-h-11 items-center gap-2 text-sm font-semibold text-gold-light hover:text-white"
         >
-          <ShieldCheck className="size-4" aria-hidden="true" /> Administration
+          <ShieldCheck className="size-4" aria-hidden="true" /> Verify email
         </a>
+      ) : (
+        user.emailVerified &&
+        hasPermission(user.role, "administrators:read") && (
+          <a
+            href="/admin"
+            className="flex min-h-11 items-center gap-2 text-sm font-semibold text-gold-light hover:text-white"
+          >
+            <ShieldCheck className="size-4" aria-hidden="true" /> Administration
+          </a>
+        )
       )}
       <div className="flex items-center justify-between gap-3 text-sm">
         <a

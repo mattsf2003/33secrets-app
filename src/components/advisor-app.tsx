@@ -997,7 +997,7 @@ export function AdvisorApp() {
                         setMenuOpen(false);
                       }}
                     />}
-                    {currentUser && <BillingPortal key={currentUser.id} beforeLeave={saveCheckoutDraft} />}
+                    {currentUser?.emailVerified && <BillingPortal key={currentUser.id} beforeLeave={saveCheckoutDraft} />}
                     <MenuItem
                       disabled={!active}
                       label="Delete"
@@ -1623,7 +1623,7 @@ function Paywall({
           ))}
         </ul>
         <div className="mt-5">
-          <MembershipPlans beforeLeave={beforeLeave} initialPlan={initialPlan} needsSignIn={needsSignIn} />
+          <MembershipPlans beforeLeave={beforeLeave} initialPlan={initialPlan} needsSignIn={needsSignIn} needsVerification={currentUser?.emailVerified === false} />
         </div>
       </div>
     </div>

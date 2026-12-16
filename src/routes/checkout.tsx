@@ -48,8 +48,8 @@ function CheckoutPage() {
       <div className="mx-auto max-w-5xl px-4 py-6 sm:px-10 sm:py-10">
         {isPending ? (
           <p role="status">Checking your account…</p>
-        ) : !user ? (
-          <SignIn />
+        ) : !user?.emailVerified ? (
+          <SignIn verify={!!user} />
         ) : (
           <Checkout key={user.id} />
         )}
@@ -58,7 +58,7 @@ function CheckoutPage() {
   );
 }
 
-function SignIn() {
+function SignIn({ verify }: { verify: boolean }) {
   const [href, setHref] = useState("/login");
   useEffect(() => {
     const id = new URLSearchParams(window.location.search).get("session_id");
@@ -67,9 +67,11 @@ function SignIn() {
   }, []);
   return (
     <div className="text-center">
-      <h1 className="mb-5 text-2xl font-bold">Sign in to resume checkout</h1>
+      <h1 className="mb-5 text-2xl font-bold">
+        {verify ? "Verify your email" : "Sign in"} to resume checkout
+      </h1>
       <a href={href} className="text-gold-light underline">
-        Sign in
+        {verify ? "Verify email" : "Sign in"}
       </a>
     </div>
   );

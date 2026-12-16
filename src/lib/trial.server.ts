@@ -45,7 +45,7 @@ async function findUsage(sql: Sql, identity: TrialIdentity, lock: boolean) {
   if ("userId" in identity) {
     const select =
       `SELECT t.id,
-      CASE WHEN u.role = 'admin' THEN 'admin'
+      CASE WHEN u.role = 'admin' AND u."emailVerified" THEN 'admin'
            WHEN t.paid_until > now() THEN 'paid' ELSE 'trial' END AS access
       FROM trial_usage t JOIN "user" u ON u.id = t.user_id
       WHERE t.user_id = $1` + (lock ? " FOR UPDATE OF t" : "");
