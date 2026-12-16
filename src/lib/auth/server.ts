@@ -3,6 +3,7 @@ import { tanstackStartCookies } from "better-auth/tanstack-start";
 import { getPglite } from "../db";
 import { getPostgresPool } from "../postgres.server.mjs";
 import { emailAndPasswordEnabled } from "./email-password";
+import { roleField } from "./permissions";
 import { pgliteDialect } from "./pglite-dialect";
 
 const databaseUrl = process.env.DATABASE_URL?.trim();
@@ -42,6 +43,7 @@ function configureAuth() {
         },
     trustedOrigins: local ? localOrigins : [new URL(baseURL).origin],
     emailAndPassword: { enabled: emailAndPasswordEnabled },
+    user: { additionalFields: { role: roleField } },
     account: { accountLinking: { enabled: false } },
     advanced: {
       cookiePrefix: "33secrets",

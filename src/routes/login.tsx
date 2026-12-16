@@ -47,7 +47,15 @@ function Login() {
         setBusy(false);
         return;
       }
-      const plan = new URLSearchParams(window.location.search).get("plan");
+      const search = new URLSearchParams(window.location.search);
+      if (
+        search.get("from") === "admin" &&
+        result.data?.user.role === "admin"
+      ) {
+        window.location.replace("/admin");
+        return;
+      }
+      const plan = search.get("plan");
       window.location.replace(
         plan === "monthly" || plan === "annual" ? "/#plans-" + plan : "/",
       );
@@ -80,7 +88,21 @@ function Login() {
           <p role="status">Checking your session…</p>
         ) : user && !busy ? (
           <>
-            <h1 className="mb-3 text-2xl font-semibold">You’re signed in</h1>
+            <h1 className="mb-3 text-2xl font-semibold">Your account</h1>
+            <dl className="space-y-3 rounded-xl border border-gold/30 bg-surface p-4 text-sm">
+              <div>
+                <dt className="text-muted">Email</dt>
+                <dd className="break-all">{user.primaryEmail}</dd>
+              </div>
+              <div>
+                <dt className="text-muted">Account ID</dt>
+                <dd className="select-all break-all font-mono">{user.id}</dd>
+              </div>
+              <div>
+                <dt className="text-muted">Role</dt>
+                <dd>{user.role === "admin" ? "Administrator" : "Customer"}</dd>
+              </div>
+            </dl>
             <UserButton />
           </>
         ) : (

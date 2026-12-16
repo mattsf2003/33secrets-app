@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Navigate } from "@tanstack/react-router";
-import { LogIn, LogOut } from "lucide-react";
+import { LogIn, LogOut, ShieldCheck } from "lucide-react";
+import { hasPermission } from "./permissions";
 import { toast } from "sonner";
 import { authEnabled, signOut } from "./client";
 import { resolveSignInGateState } from "./sign-in-gate";
@@ -67,25 +68,39 @@ export function UserButton() {
   if (isPending) return null;
   if (!user) return <SignInButtons />;
   return (
-    <div className="flex items-center justify-between gap-3 text-sm">
-      <span className="truncate" title={user.primaryEmail ?? undefined}>
-        {user.displayName || user.primaryEmail}
-      </span>
-      <button
-        type="button"
-        className="flex min-h-11 shrink-0 items-center gap-2 text-gold-light hover:text-white"
-        disabled={signingOut}
-        onClick={() => {
-          setSigningOut(true);
-          void signOut().catch(() => {
-            setSigningOut(false);
-            toast("Could not sign out. Please try again.");
-          });
-        }}
-      >
-        <LogOut className="size-4" aria-hidden="true" />{" "}
-        {signingOut ? "Signing out…" : "Sign out"}
-      </button>
-    </div>
+    <>
+      {hasPermission(user.role, "administrators:read") && (
+        <a
+          href="/admin"
+          className="flex min-h-11 items-center gap-2 text-sm font-semibold text-gold-light hover:text-white"
+        >
+          <ShieldCheck className="size-4" aria-hidden="true" /> Administration
+        </a>
+      )}
+      <div className="flex items-center justify-between gap-3 text-sm">
+        <a
+          href="/login"
+          className="truncate underline-offset-4 hover:underline"
+          title="Account details"
+        >
+          {user.displayName || user.primaryEmail}
+        </a>
+        <button
+          type="button"
+          className="flex min-h-11 shrink-0 items-center gap-2 text-gold-light hover:text-white"
+          disabled={signingOut}
+          onClick={() => {
+            setSigningOut(true);
+            void signOut().catch(() => {
+              setSigningOut(false);
+              toast("Could not sign out. Please try again.");
+            });
+          }}
+        >
+          <LogOut className="size-4" aria-hidden="true" />{" "}
+          {signingOut ? "Signing out…" : "Sign out"}
+        </button>
+      </div>
+    </>
   );
 }

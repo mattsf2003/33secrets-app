@@ -1,9 +1,11 @@
 import { useMemo } from "react";
 import { authClient, authEnabled } from "./client";
+import type { Role } from "./permissions";
 
 /** Normalized user shape used across the app, auth on or off. */
 export type AppUser = {
   id: string;
+  role: Role;
   displayName: string | null;
   primaryEmail: string | null;
   profileImageUrl: string | null;
@@ -28,12 +30,14 @@ export function useCurrentUserState(): CurrentUserState {
 function useSessionUserState(): CurrentUserState {
   const { data, isPending } = authClient.useSession();
   const id = data?.user.id;
+  const role = data?.user.role === "admin" ? "admin" : "customer";
   const displayName = data?.user.name ?? null;
   const primaryEmail = data?.user.email ?? null;
   const profileImageUrl = data?.user.image ?? null;
   const user = useMemo<AppUser | null>(
-    () => (id ? { id, displayName, primaryEmail, profileImageUrl } : null),
-    [id, displayName, primaryEmail, profileImageUrl],
+    () =>
+      id ? { id, role, displayName, primaryEmail, profileImageUrl } : null,
+    [id, role, displayName, primaryEmail, profileImageUrl],
   );
   return useMemo(() => ({ user, isPending }), [user, isPending]);
 }

@@ -61,6 +61,7 @@ test("the active migration installs the app schema once, without the broker temp
   const files = readdirSync(migrationsDir);
   const names = pendingMigrations(files, []).map(({ name }) => name);
   assert.ok(names.includes("0001_advisor_auth.sql"));
+  assert.ok(names.includes("0002_administrator_roles.sql"));
   assert.ok(!names.includes(AUTH_MIGRATION));
   assert.deepEqual(pendingMigrations(files, names), []);
   assert.ok(readdirSync(join(migrationsDir, "auth")).includes("0001_auth.sql"));
