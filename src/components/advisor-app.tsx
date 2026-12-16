@@ -44,16 +44,14 @@ import { cn } from "@/lib/cn";
 import { memoryForPrompt, mergeMemory, EMPTY_MEMORY, type MemoryProfile } from "@/lib/memory";
 import { maskOnBoundary, maskProfanity } from "@/lib/profanity";
 import { readAloud, stopReading } from "@/lib/readAloud";
-import { remainingResponses, trialLabel } from "@/lib/free-responses";
+import { trialLabel } from "@/lib/free-responses";
 import { useTrialLimit } from "@/lib/use-trial-limit";
 import { useVoiceCapture } from "@/lib/voiceCapture";
 import {
   asksAboutFaith,
-  canAsk,
   useAdvisor,
   type ChatMessage,
   type LengthMode,
-  type PlanId,
   type Thread,
 } from "@/lib/store";
 
@@ -334,8 +332,6 @@ function PhotoLightbox({ src, onClose }: { src: string; onClose: () => void }) {
 export function AdvisorApp() {
   const threads = useAdvisor((state) => (Array.isArray(state.threads) ? state.threads : EMPTY_THREADS));
   const activeId = useAdvisor((state) => state.activeId ?? null);
-  const plan = useAdvisor((state) => state.plan ?? "none");
-  const freeUsed = useAdvisor((state) => (typeof state.freeUsed === "number" ? state.freeUsed : 0));
   const memory = useAdvisor((state) => state.memory ?? EMPTY_MEMORY);
 
   const ask = useServerFn(askAdvisor);
@@ -394,8 +390,10 @@ export function AdvisorApp() {
   const voice = useVoiceCapture(writeVoice, readVoice, (audioBase64) => transcribe({ data: { audioBase64 } }));
 
   const active = threads.find((thread) => thread.id === activeId) ?? null;
-  const { cap, failed: trialError, refresh: refreshTrial } = useTrialLimit();
-  const remaining = cap === undefined ? undefined : remainingResponses(cap, freeUsed);
+  const { trial, failed: trialError, refresh: refreshTrial, afterReply } = useTrialLimit();
+  const unlimited = trial?.access === "admin" ? "Administrator · Unlimited" :
+    trial?.access === "paid" ? "Member · Unlimited" : null;
+  const checkingTrial = useRef(false);
   const showEmblem = !active && draft.trim().length === 0 && attachments.length === 0 && !editing;
 
   useEffect(() => {
@@ -449,18 +447,6 @@ export function AdvisorApp() {
     return () => window.removeEventListener("pointerdown", close);
   }, [holdId]);
 
-  function openPaywallIfNeeded(): boolean {
-    const state = useAdvisor.getState();
-    if (state.plan === "none" && cap === undefined) {
-      if (trialError) void refreshTrial();
-      toast("Checking your free responses. Please try again in a moment.");
-      return true;
-    }
-    if (canAsk(state.plan, state.freeUsed, cap ?? 0)) return false;
-    setPaywallOpen(true);
-    return true;
-  }
-
   async function pullMemory(userText: string, assistantText: string) {
     if (userText.trim().length < 24) return;
     try {
@@ -481,7 +467,6 @@ export function AdvisorApp() {
     text: string;
     length: LengthMode;
     attachments?: Attachment[];
-    countPreview: boolean;
     mode: "new" | "revise";
     userMessageId?: string;
   }) {
@@ -489,7 +474,29 @@ export function AdvisorApp() {
     const clean = maskProfanity(options.text).trim();
     const display = clean || (files.length ? "Read these files and tell me what to do next." : "");
     if (!composeModelText(display, files)) return;
-    if (options.countPreview && openPaywallIfNeeded()) return;
+    if (checkingTrial.current || pending) return;
+    // Keep the draft intact at the paywall. The server always checks again
+    // under a database lock before contacting the Gateway.
+    if (!trial || trialError || trial.access === "transferred" || (trial.access === "trial" && trial.remaining === 0)) {
+      checkingTrial.current = true;
+      const latest = await refreshTrial();
+      checkingTrial.current = false;
+      if (!latest) {
+        toast("Couldn’t check your free responses. Try again.");
+        return;
+      }
+      if (latest.access === "transferred") {
+        toast("This trial moved to your account. Sign in to continue.", {
+          action: { label: "Sign in", onClick: () => window.location.assign("/login") },
+        });
+        return;
+      }
+      if (latest.access === "trial" && latest.remaining === 0) {
+        if (latest.pending) toast("A reply is already in progress. Please wait for it to finish.");
+        else setPaywallOpen(true);
+        return;
+      }
+    }
     const state = useAdvisor.getState();
     let threadId = state.activeId;
     const threadsNow = Array.isArray(state.threads) ? state.threads : [];
@@ -508,21 +515,18 @@ export function AdvisorApp() {
       files: files.length ? files : undefined,
       attachmentName: attachmentLabel(files),
     };
-    if (options.mode === "revise" && options.userMessageId) {
-      useAdvisor.getState().replaceUserAndDropTail(threadId, options.userMessageId, stored);
-      const kept = useAdvisor
-        .getState()
-        .threads.find((item) => item.id === threadId)
-        ?.messages.some((item) => item.id === options.userMessageId);
-      if (!kept) return;
-    } else {
-      useAdvisor.getState().appendMessage(threadId, stored);
-    }
-    rememberPrompt(threadId, stored);
-
     const thread = useAdvisor.getState().threads.find((item) => item.id === threadId);
     if (!thread) return;
-    const history = thread.messages.map((message, index, all) => {
+    const revising = options.mode === "revise";
+    const index = revising ? thread.messages.findIndex(item => item.id === stored.id) : thread.messages.length;
+    if (index < 0) return;
+    // Keep the original reply until its replacement succeeds. A concurrent
+    // paywall or failed edit must never delete an existing conversation.
+    if (!revising) {
+      useAdvisor.getState().appendMessage(threadId, stored);
+      rememberPrompt(threadId, stored);
+    }
+    const history = [...thread.messages.slice(0,index),stored].map((message, index, all) => {
       const latestUser = index === all.length - 1 && message.role === "user";
       if (latestUser) {
         return {
@@ -559,12 +563,14 @@ export function AdvisorApp() {
     if (boxRef.current) boxRef.current.style.height = "auto";
     const token = ++requestRef.current;
 
+    const requestId = crypto.randomUUID();
     const askOnce = async () => {
       let timer = 0;
       try {
         return await Promise.race([
           ask({
             data: {
+              requestId,
               engine: "grok",
               lengthModifier: options.length,
               memory: memoryForPrompt(useAdvisor.getState().memory).slice(0, 8000),
@@ -602,14 +608,20 @@ export function AdvisorApp() {
       let result = await askOnce();
       for (let attempt = 0; attempt < 2; attempt += 1) {
         if (token !== requestRef.current) return;
-        if (result.ok || !/unreachable|timed out|\(Timeout\)|\(Network\)|\(Server\)|Error 5\d\d/i.test(result.error)) break;
+        if (result.ok || "reason" in result || !/unreachable|timed out|\(Timeout\)|\(Network\)|\(Server\)|Error 5\d\d/i.test(result.error)) break;
         await new Promise((resolve) => window.setTimeout(resolve, 2000));
         if (token !== requestRef.current) return;
         result = await askOnce();
       }
       if (token !== requestRef.current) return;
-      ensureUserMessage(threadId, stored);
       if (!result.ok) {
+        if ("reason" in result && result.reason === "limit") setPaywallOpen(true);
+        if (revising) {
+          if (editing) setEditing(editing);
+          toast(result.error);
+          return;
+        }
+        ensureUserMessage(threadId, stored);
         useAdvisor.getState().appendMessage(threadId, {
           id: crypto.randomUUID(),
           role: "assistant",
@@ -619,6 +631,8 @@ export function AdvisorApp() {
         });
         return;
       }
+      if (revising) useAdvisor.getState().replaceUserAndDropTail(threadId, stored.id, stored);
+      else ensureUserMessage(threadId, stored);
       useAdvisor.getState().appendMessage(threadId, {
         id: crypto.randomUUID(),
         role: "assistant",
@@ -631,12 +645,14 @@ export function AdvisorApp() {
         /* The reply is already on screen. */
       }
       useAdvisor.getState().noteScripture(allowScripture);
-      if (options.countPreview && useAdvisor.getState().plan === "none") {
-        useAdvisor.getState().noteSuccess();
-      }
       void pullMemory(display.slice(0, 8000), result.text);
     } catch {
       if (token !== requestRef.current) return;
+      if (revising) {
+        if (editing) setEditing(editing);
+        toast("Couldn’t update this reply. Try again.");
+        return;
+      }
       ensureUserMessage(threadId, stored);
       useAdvisor.getState().appendMessage(threadId, {
         id: crypto.randomUUID(),
@@ -646,6 +662,7 @@ export function AdvisorApp() {
         error: true,
       });
     } finally {
+      afterReply();
       if (token === requestRef.current) setPending(false);
     }
   }
@@ -658,7 +675,6 @@ export function AdvisorApp() {
       text,
       length,
       attachments,
-      countPreview: true,
       mode: "new",
     });
   }
@@ -672,7 +688,6 @@ export function AdvisorApp() {
       text: prior.content,
       length,
       attachments: prior.files?.length ? prior.files : filesFromLegacy(prior.id, prior.images),
-      countPreview: message.error === true,
       mode: "revise",
       userMessageId: prior.id,
     });
@@ -761,7 +776,6 @@ export function AdvisorApp() {
         text: editing.text,
         length: "auto",
         attachments: editing.files,
-        countPreview: false,
         mode: "revise",
         userMessageId: editing.id,
       });
@@ -873,8 +887,8 @@ export function AdvisorApp() {
         query={query}
         threads={filtered}
         activeId={activeId}
-        plan={plan}
-        remaining={remaining}
+        unlimited={unlimited}
+        remaining={trial?.access === "transferred" ? undefined : trial?.remaining}
         onQuery={setQuery}
         onClose={() => setRailOpen(false)}
         onNew={() => {
@@ -948,14 +962,14 @@ export function AdvisorApp() {
                         setMenuOpen(false);
                       }}
                     />
-                    <MenuItem
+                    {!unlimited && <MenuItem
                       label="Membership"
                       icon={<Check className="size-4" />}
                       onClick={() => {
                         setPaywallOpen(true);
                         setMenuOpen(false);
                       }}
-                    />
+                    />}
                     <MenuItem
                       disabled={!active}
                       label="Delete"
@@ -1092,7 +1106,6 @@ export function AdvisorApp() {
                                   attachments: message.files?.length
                                     ? message.files
                                     : filesFromLegacy(message.id, message.images),
-                                  countPreview: true,
                                   mode: "revise",
                                   userMessageId: message.id,
                                 });
@@ -1183,10 +1196,12 @@ export function AdvisorApp() {
         </div>
 
         <div className="composer-dock shrink-0 px-3 pt-2 pb-4">
-          {plan === "none" && (
+          {!unlimited && (
             <p className="free-preview pb-2 text-center tabular-nums">
-              {cap !== undefined && remaining !== undefined ? (
-                trialLabel(cap, remaining)
+              {trial?.access === "transferred" ? (
+                <a className="underline" href="/login">Sign in to continue your trial</a>
+              ) : trial ? (
+                trialLabel(trial.freeResponseCap, trial.remaining)
               ) : trialError ? (
                 <button type="button" className="underline" onClick={() => void refreshTrial()}>
                   Couldn’t load free responses. Retry
@@ -1194,9 +1209,9 @@ export function AdvisorApp() {
               ) : "Checking free responses…"}
             </p>
           )}
-          {plan !== "none" && (
+          {unlimited && (
             <p className="preview-count pb-2 text-center text-xs">
-              {plan === "annual" ? "Annual preview unlocked on this device" : "Monthly preview unlocked on this device"}
+              {unlimited}
             </p>
           )}
           {(attachments.length > 0 || limitNote) && (
@@ -1370,15 +1385,10 @@ export function AdvisorApp() {
       )}
 
       {photoPreview && <PhotoLightbox src={photoPreview} onClose={() => setPhotoPreview(null)} />}
-      {paywallOpen && (
+      {paywallOpen && trial && !unlimited && (
         <Paywall
           initialPlan={returnPlan}
           onClose={() => setPaywallOpen(false)}
-          onChoose={(next) => {
-            useAdvisor.getState().setPlan(next);
-            toast(next === "annual" ? "Annual preview unlocked on this device." : "Monthly preview unlocked on this device.");
-            setPaywallOpen(false);
-          }}
         />
       )}
       {memoryOpen && <MemoryVault memory={memory} onClose={() => setMemoryOpen(false)} />}
@@ -1437,7 +1447,7 @@ function Rail({
   query,
   threads,
   activeId,
-  plan,
+  unlimited,
   remaining,
   onQuery,
   onClose,
@@ -1448,7 +1458,7 @@ function Rail({
   query: string;
   threads: Thread[];
   activeId: string | null;
-  plan: PlanId;
+  unlimited: string | null;
   remaining: number | undefined;
   onQuery: (value: string) => void;
   onClose: () => void;
@@ -1505,9 +1515,7 @@ function Rail({
       </div>
       <div className="border-t border-line px-4 py-3 text-xs text-muted">
         <UserButton />
-        {plan === "none"
-          ? remaining !== undefined && `${remaining} free ${remaining === 1 ? "response" : "responses"} left`
-          : plan === "annual" ? "Annual member preview" : "Monthly member preview"}
+        {unlimited ?? (remaining !== undefined && `${remaining} free ${remaining === 1 ? "response" : "responses"} left`)}
       </div>
     </>
   );
@@ -1531,12 +1539,10 @@ function Rail({
 
 function Paywall({
   onClose,
-  onChoose,
   initialPlan,
 }: {
   onClose: () => void;
-  onChoose: (plan: Exclude<PlanId, "none">) => void;
-  initialPlan: Exclude<PlanId, "none">;
+  initialPlan: "monthly" | "annual";
 }) {
   const currentUser = useCurrentUser();
   const needsSignIn = authEnabled && !currentUser;
@@ -1638,14 +1644,12 @@ function Paywall({
         <button
           type="button"
           className="mt-4 h-12 w-full rounded-xl bg-[#E8C66A] font-sans text-base font-bold text-black"
-          onClick={() => {
-            if (needsSignIn) window.location.assign("/login?plan=" + selected);
-            else onChoose(selected);
-          }}
+          disabled={!needsSignIn}
+          onClick={() => window.location.assign("/login?plan=" + selected)}
         >
-          {needsSignIn ? "Sign in to continue" : "Continue"}
+          {needsSignIn ? "Sign in to continue" : "Checkout coming soon"}
         </button>
-        <p className="mt-3 text-center text-xs text-[#8E887E]">Cancel anytime • Instant access • Secure checkout</p>
+        <p className="mt-3 text-center text-xs text-[#8E887E]">Subscriptions are not yet available.</p>
       </div>
     </div>
   );

@@ -1,28 +1,45 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isFreeResponseCap } from "./free-responses";
+import type { TrialStatus } from "./trial.server";
 
-// A tab returning from the dashboard should immediately see the new limit.
-// Visible tabs also refresh once a minute for saves made on other devices.
+async function readTrial(signal: AbortSignal): Promise<TrialStatus> {
+  const response = await fetch("/api/trial", { cache: "no-store", signal });
+  if (!response.ok) throw new Error("Trial unavailable");
+  const status = await response.json();
+  if (
+    !isFreeResponseCap(status?.freeResponseCap) ||
+    !isFreeResponseCap(status.remaining) ||
+    !["trial", "admin", "paid", "transferred"].includes(status.access)
+  ) {
+    throw new Error("Invalid trial status");
+  }
+  return status;
+}
+
 export function useTrialLimit() {
-  const [cap, setCap] = useState<number>();
+  const [trial, setTrial] = useState<TrialStatus>();
   const [failed, setFailed] = useState(false);
   const request = useRef<AbortController | null>(null);
+  const channel = useRef<BroadcastChannel | null>(null);
+
   const refresh = useCallback(async () => {
-    if (document.hidden || request.current) return;
+    request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     const timeout = window.setTimeout(() => controller.abort(), 10000);
     try {
-      const response = await fetch("/api/trial", {
-        cache: "no-store",
-        signal: controller.signal,
-      });
-      if (!response.ok) throw new Error();
-      const { freeResponseCap } = await response.json();
-      if (!isFreeResponseCap(freeResponseCap)) throw new Error();
+      // Serialize cookie initialization when two tabs first open together.
+      const status = navigator.locks
+        ? await navigator.locks.request(
+            "33secrets-trial",
+            { signal: controller.signal },
+            () => readTrial(controller.signal),
+          )
+        : await readTrial(controller.signal);
       if (request.current === controller) {
-        setCap(freeResponseCap);
+        setTrial(status);
         setFailed(false);
+        return status;
       }
     } catch {
       if (request.current === controller) setFailed(true);
@@ -31,18 +48,33 @@ export function useTrialLimit() {
       if (request.current === controller) request.current = null;
     }
   }, []);
-  useEffect(() => {
+
+  const afterReply = useCallback(() => {
+    channel.current?.postMessage("refresh");
     void refresh();
-    const timer = window.setInterval(refresh, 60000);
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
+  }, [refresh]);
+
+  useEffect(() => {
+    const check = () => {
+      if (!document.hidden && !request.current) void refresh();
+    };
+    check();
+    if (typeof BroadcastChannel !== "undefined") {
+      channel.current = new BroadcastChannel("33secrets-trial");
+      channel.current.onmessage = check;
+    }
+    const timer = window.setInterval(check, 60000);
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
     return () => {
       request.current?.abort();
       request.current = null;
+      channel.current?.close();
+      channel.current = null;
       window.clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
     };
   }, [refresh]);
-  return { cap, failed, refresh };
+  return { trial, failed, refresh, afterReply };
 }

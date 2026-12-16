@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
+import { advisorMiddleware } from "@/lib/auth/middleware";
 import { advisorSystem, withAdvisorSystem } from "@/lib/advisor-prompt";
 import { maskProfanity } from "@/lib/profanity";
 import type { MemoryProfile } from "@/lib/memory";
@@ -16,6 +17,7 @@ const LENGTH = {
 } as const;
 
 const askSchema = z.object({
+  requestId: z.uuid(),
   engine: z.enum(["grok", "chatgpt", "gemini"]),
   lengthModifier: z.enum(["auto", "shorter", "longer"]),
   memory: z.string().max(8000),
@@ -174,10 +176,12 @@ async function complete(
   messages: { role: string; content: ChatContent }[],
   maxTokens: number,
   allowRetry = true,
+  signal = AbortSignal.timeout(90_000),
 ): Promise<
   | { ok: false; error: string }
   | { ok: true; text: string; truncated: boolean }
 > {
+  signal.throwIfAborted();
   const apiKey = process.env.AI_GATEWAY_API_KEY?.trim();
   if (!apiKey) return { ok: false, error: "The advisor is offline in this preview. (Offline)" };
   const model = process.env.AI_CHAT_MODEL?.trim();
@@ -200,14 +204,15 @@ async function complete(
         max_tokens: tokens,
         messages,
       }),
-      signal: AbortSignal.timeout(90_000),
+      signal,
     });
   } catch (error) {
+    if (signal.aborted) return { ok: false, error: "The advisor timed out. Try again. (Timeout)" };
     const name = error instanceof Error ? error.name : "";
     console.error("advisor chat failed", name || "network", error);
     if (allowRetry) {
       await delay(1500);
-      return complete(messages, tokens, false);
+      return complete(messages, tokens, false, signal);
     }
     if (name === "TimeoutError" || name === "AbortError") {
       return { ok: false, error: "The advisor timed out after 90 seconds. Try again. (Timeout)" };
@@ -222,7 +227,7 @@ async function complete(
     console.error("advisor chat failed", res.status, detail.slice(0, 800));
     if (allowRetry && (res.status === 502 || res.status === 503 || res.status === 504)) {
       await delay(1500);
-      return complete(messages, tokens, false);
+      return complete(messages, tokens, false, signal);
     }
     if (
       allowRetry &&
@@ -230,7 +235,7 @@ async function complete(
       /max_tokens|max_completion_tokens|maximum context|too many tokens/i.test(detail) &&
       tokens > 2048
     ) {
-      return complete(messages, 2048, false);
+      return complete(messages, 2048, false, signal);
     }
     return { ok: false, error: `${httpFailure(res.status)} (Error ${res.status})` };
   }
@@ -251,8 +256,8 @@ async function complete(
   }
 }
 
-async function completeFully(messages: { role: string; content: ChatContent }[], maxTokens: number) {
-  let result = await complete(messages, maxTokens);
+async function completeFully(messages: { role: string; content: ChatContent }[], maxTokens: number, signal: AbortSignal) {
+  let result = await complete(messages, maxTokens, true, signal);
   if (!result.ok) return result;
   let text = result.text;
   const thread = messages.filter((message, index) => message.role !== "system" || index === 0);
@@ -265,7 +270,7 @@ async function completeFully(messages: { role: string; content: ChatContent }[],
       content:
         "Continue from the exact cutoff. Do not repeat what you already wrote and do not restart the list at 1. Finish every remaining numbered point and end on a complete sentence.",
     });
-    const follow = await complete(thread, maxTokens);
+    const follow = await complete(thread, maxTokens, true, signal);
     if (!follow.ok) break;
     text = joinContinuation(text, follow.text);
     result = follow;
@@ -274,6 +279,7 @@ async function completeFully(messages: { role: string; content: ChatContent }[],
 }
 
 export const askAdvisor = createServerFn({ method: "POST" })
+  .middleware([advisorMiddleware])
   .validator((input: unknown) => {
     const row = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
     const rawMessages = Array.isArray(row.messages) ? row.messages : [];
@@ -296,26 +302,17 @@ export const askAdvisor = createServerFn({ method: "POST" })
           .map((item) => item.slice(0, 400_000))
           .slice(0, 16)
       : undefined;
-    const parsed = askSchema.safeParse({
+    return askSchema.parse({
+      requestId: row.requestId,
       engine: row.engine === "chatgpt" || row.engine === "gemini" ? row.engine : "grok",
       lengthModifier: row.lengthModifier === "shorter" || row.lengthModifier === "longer" ? row.lengthModifier : "auto",
       memory: typeof row.memory === "string" ? row.memory.slice(0, 8000) : "",
-      messages: messages.length ? messages : [{ role: "user", content: "Continue." }],
+      messages,
       imageDataUrls: images?.length ? images : undefined,
       scripture: row.scripture === "allow" ? "allow" : "forbid",
     });
-    if (!parsed.success) {
-      return {
-        engine: "grok" as const,
-        lengthModifier: "auto" as const,
-        memory: "",
-        messages: [{ role: "user" as const, content: "Continue." }],
-        scripture: "forbid" as const,
-      };
-    }
-    return parsed.data;
   })
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
     try {
       const memory = data.memory.slice(0, 8000);
       const system = advisorSystem({
@@ -344,36 +341,41 @@ export const askAdvisor = createServerFn({ method: "POST" })
         }
       }
       const maxTokens = clampTokens(data.lengthModifier === "longer" ? 8192 : 4096);
-      let result = await completeFully(withSystem(history), maxTokens);
-      if (!result.ok && /\(Error 400\)/.test(result.error) && history.length > 1) {
-        const last = history[history.length - 1];
-        console.error("advisor follow-up rejected, retrying the latest turn only");
-        result = await completeFully(
-          withSystem([{ role: "user", content: last.content }]),
-          Math.min(maxTokens, 4096),
-        );
-      }
-      const retryable = !result.ok && images.length > 0 && !/capacity|breath|offline/i.test(result.error);
-      if (retryable) {
-        result = await completeFully(
-          withSystem(
-            packed.map((message) => ({
-              role: message.role,
-              content: maskProfanity(message.content),
-            })),
-          ),
-          maxTokens,
-        );
-        if (result.ok) {
-          result = {
-            ok: true,
-            text: `I could not read those photos, so this is from your words alone.\n\n${result.text}`,
-          };
+      const { withTrial } = await import("./limited-reply.server");
+      return await withTrial(context.userId, data.requestId, async (signal) => {
+        let result = await completeFully(withSystem(history), maxTokens, signal);
+        if (!result.ok && /\(Error 400\)/.test(result.error) && history.length > 1) {
+          const last = history[history.length - 1];
+          console.error("advisor follow-up rejected, retrying the latest turn only");
+          result = await completeFully(
+            withSystem([{ role: "user", content: last.content }]),
+            Math.min(maxTokens, 4096),
+            signal,
+          );
         }
-      }
-      return result;
+        const retryable = !result.ok && images.length > 0 && !/capacity|breath|offline/i.test(result.error);
+        if (retryable) {
+          result = await completeFully(
+            withSystem(
+              packed.map((message) => ({
+                role: message.role,
+                content: maskProfanity(message.content),
+              })),
+            ),
+            maxTokens,
+            signal,
+          );
+          if (result.ok) {
+            result = {
+              ok: true,
+              text: `I could not read those photos, so this is from your words alone.\n\n${result.text}`,
+            };
+          }
+        }
+        return result;
+      });
     } catch (error) {
-      console.error("advisor route crashed", error);
+      console.error("advisor route crashed", error instanceof Error ? error.name : "unknown");
       return {
         ok: false as const,
         error: "The advisor could not be reached. The server may be temporarily unreachable. (Server)",
@@ -413,6 +415,7 @@ function parsePatch(raw: string): Partial<MemoryProfile> | null {
 }
 
 export const extractMemory = createServerFn({ method: "POST" })
+  .middleware([advisorMiddleware])
   .validator((input: unknown) => {
     const parsed = extractSchema.safeParse(input);
     if (!parsed.success) throw new Error("Memory update skipped.");
@@ -445,6 +448,7 @@ export const extractMemory = createServerFn({ method: "POST" })
   });
 
 export const speakReply = createServerFn({ method: "POST" })
+  .middleware([advisorMiddleware])
   .validator((input: unknown) => {
     const parsed = speakSchema.safeParse(input);
     if (!parsed.success) throw new Error("Nothing to read.");
@@ -501,6 +505,7 @@ export const speakReply = createServerFn({ method: "POST" })
   });
 
 export const transcribeAudio = createServerFn({ method: "POST" })
+  .middleware([advisorMiddleware])
   .validator((input: unknown) => {
     const parsed = transcribeSchema.safeParse(input);
     if (!parsed.success) throw new Error("That recording could not be sent.");

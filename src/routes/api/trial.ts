@@ -1,20 +1,31 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { getSql } from "@/lib/db";
-import { getTrialLimit } from "@/lib/settings.server";
+import { getSessionUser } from "@/lib/auth/verify.server";
+import {
+  assertSameSiteRequest,
+  CrossSiteRequestError,
+} from "@/lib/auth/isolation.server";
+import { readOrStartTrial } from "@/lib/guest.server";
 
-// The advisor is available to guests. Only expose the effective allowance.
 export const Route = createFileRoute("/api/trial")({
   server: {
     handlers: {
       GET: async () => {
-        const headers = { "Cache-Control": "no-store" };
+        const headers = {
+          "Cache-Control": "private, no-store",
+          Vary: "Cookie",
+        };
         try {
-          const freeResponseCap = await getTrialLimit(await getSql());
-          return Response.json({ freeResponseCap }, { headers });
-        } catch {
+          assertSameSiteRequest();
+          const user = await getSessionUser();
+          const status = await readOrStartTrial(user?.id);
+          return Response.json(status, { headers });
+        } catch (error) {
           return Response.json(
-            { error: "Trial limit unavailable." },
-            { status: 503, headers },
+            { error: "Trial status unavailable." },
+            {
+              status: error instanceof CrossSiteRequestError ? 403 : 503,
+              headers,
+            },
           );
         }
       },

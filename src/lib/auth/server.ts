@@ -1,6 +1,8 @@
 import { betterAuth } from "better-auth";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
-import { getPglite } from "../db";
+import { getPglite, getSql } from "../db";
+import { guestCookie, guestHash } from "../guest.server";
+import { claimGuest } from "../trial.server";
 import { getPostgresPool } from "../postgres.server.mjs";
 import { emailAndPasswordEnabled } from "./email-password";
 import { roleField } from "./permissions";
@@ -44,6 +46,18 @@ function configureAuth() {
     trustedOrigins: local ? localOrigins : [new URL(baseURL).origin],
     emailAndPassword: { enabled: emailAndPasswordEnabled },
     user: { additionalFields: { role: roleField } },
+    // Only a newly registered account can inherit this browser's guest usage.
+    // Signing into an existing account on a shared device never merges trials.
+    databaseHooks: {
+      user: {
+        create: {
+          after: async (user, context) => {
+            const hash = guestHash(context?.getCookie(guestCookie));
+            if (hash) await claimGuest(await getSql(), hash, user.id);
+          },
+        },
+      },
+    },
     account: { accountLinking: { enabled: false } },
     advanced: {
       cookiePrefix: "33secrets",

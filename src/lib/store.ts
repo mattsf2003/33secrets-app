@@ -4,7 +4,6 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 export type EngineId = "grok" | "chatgpt" | "gemini";
-export type PlanId = "none" | "monthly" | "annual";
 export type LengthMode = "auto" | "shorter" | "longer";
 
 export type ChatMessage = {
@@ -32,8 +31,6 @@ type Persisted = {
   activeId: string | null;
   engine: EngineId;
   memory: MemoryProfile;
-  freeUsed: number;
-  plan: PlanId;
   responsesSinceScripture: number;
   nextScriptureInterval: number;
 };
@@ -41,8 +38,6 @@ type Persisted = {
 type AdvisorState = Persisted & {
   setEngine: (engine: EngineId) => void;
   setMemory: (memory: MemoryProfile) => void;
-  setPlan: (plan: PlanId) => void;
-  noteSuccess: () => void;
   noteScripture: (allowed: boolean) => void;
   openThread: (id: string | null) => void;
   beginThread: (title: string) => string;
@@ -194,14 +189,11 @@ function slimForStorage(threads: Thread[]): Thread[] {
 function sanitizePersisted(persisted: unknown): Partial<Persisted> {
   const row = persisted && typeof persisted === "object" ? (persisted as Partial<Persisted>) : {};
   const engine: EngineId = row.engine === "chatgpt" || row.engine === "gemini" ? row.engine : "grok";
-  const plan: PlanId = row.plan === "monthly" || row.plan === "annual" ? row.plan : "none";
   return {
     threads: sanitizeThreads(row.threads),
     activeId: typeof row.activeId === "string" ? row.activeId : null,
     engine,
     memory: sanitizeMemory(row.memory),
-    freeUsed: typeof row.freeUsed === "number" && row.freeUsed >= 0 ? row.freeUsed : 0,
-    plan,
     responsesSinceScripture:
       typeof row.responsesSinceScripture === "number" && row.responsesSinceScripture >= 0
         ? Math.floor(row.responsesSinceScripture)
@@ -259,14 +251,10 @@ export const useAdvisor = create<AdvisorState>()(
       activeId: null,
       engine: "grok",
       memory: EMPTY_MEMORY,
-      freeUsed: 0,
-      plan: "none",
       responsesSinceScripture: 0,
       nextScriptureInterval: rollScriptureInterval(),
       setEngine: (engine) => set({ engine }),
       setMemory: (memory) => set({ memory }),
-      setPlan: (plan) => set({ plan }),
-      noteSuccess: () => set((state) => ({ freeUsed: state.freeUsed + 1 })),
       noteScripture: (allowed) =>
         set((state) =>
           allowed
@@ -375,15 +363,9 @@ export const useAdvisor = create<AdvisorState>()(
         activeId: state.activeId,
         engine: state.engine,
         memory: sanitizeMemory(state.memory),
-        freeUsed: state.freeUsed,
-        plan: state.plan,
         responsesSinceScripture: state.responsesSinceScripture,
         nextScriptureInterval: state.nextScriptureInterval,
       }),
     },
   ),
 );
-
-export function canAsk(plan: PlanId, freeUsed: number, cap: number): boolean {
-  return plan !== "none" || freeUsed < cap;
-}

@@ -224,3 +224,27 @@ if (typeof window === "undefined" && dbSource === "pglite") {
     throw err;
   });
 }
+
+// Keep row locks on a single connection. Never hold this transaction open
+// across a Gateway call or a Better Auth session lookup.
+export async function withTransaction<T>(work: (sql: Sql) => Promise<T>): Promise<T> {
+  if (!databaseUrl) {
+    const pg = await getPglite();
+    return pg.transaction((tx) =>
+      work(toSql(async <Row>(text: string, params: unknown[]) => (await tx.query<Row>(text, params)).rows)),
+    );
+  }
+  const { getPostgresPool } = await import("./postgres.server.mjs");
+  const client = await getPostgresPool(databaseUrl).connect();
+  try {
+    await client.query("BEGIN");
+    const result = await work(toSql(async (text, params) => (await client.query(text, params)).rows));
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
