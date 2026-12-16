@@ -56,9 +56,13 @@ test("non-.sql entries are dropped (readdir also yields the auth/ directory)", (
   assert.deepEqual(pendingMigrations(["auth", "README.md"], []), []);
 });
 
-test("the auth schema ships outside the globbed directory", () => {
+test("the active migration installs the app schema once, without the broker template", () => {
   const migrationsDir = join(projectRoot(), "migrations");
-  assert.deepEqual(pendingMigrations(readdirSync(migrationsDir), []), []);
+  const files = readdirSync(migrationsDir);
+  const names = pendingMigrations(files, []).map(({ name }) => name);
+  assert.ok(names.includes("0001_advisor_auth.sql"));
+  assert.ok(!names.includes(AUTH_MIGRATION));
+  assert.deepEqual(pendingMigrations(files, names), []);
   assert.ok(readdirSync(join(migrationsDir, "auth")).includes("0001_auth.sql"));
 });
 

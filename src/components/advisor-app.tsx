@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { UserButton } from "@/lib/auth/gates";
+import { useCurrentUser } from "@/lib/auth/use-current-user";
+import { authEnabled } from "@/lib/auth/client";
 import { useServerFn } from "@tanstack/react-start";
 import { toast, Toaster } from "sonner";
 import {
@@ -54,12 +57,14 @@ import {
 } from "@/lib/store";
 
 const EMPTY_THREADS: Thread[] = [];
-const LAST_PROMPT_KEY = "33secrets-last-prompt";
+function lastPromptKey() {
+  return useAdvisor.persist.getOptions().name + "-last-prompt";
+}
 
 function rememberPrompt(threadId: string, message: ChatMessage) {
   try {
     sessionStorage.setItem(
-      LAST_PROMPT_KEY,
+      lastPromptKey(),
       JSON.stringify({ threadId, messageId: message.id, text: message.content }),
     );
   } catch {
@@ -344,6 +349,14 @@ export function AdvisorApp() {
   const [editing, setEditing] = useState<{ id: string; text: string; files: Attachment[] } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [paywallOpen, setPaywallOpen] = useState(false);
+  const [returnPlan, setReturnPlan] = useState<"monthly" | "annual">("annual");
+  useEffect(() => {
+    const hash = window.location.hash;
+    if (hash !== "#plans-monthly" && hash !== "#plans-annual") return;
+    setReturnPlan(hash === "#plans-monthly" ? "monthly" : "annual");
+    setPaywallOpen(true);
+    window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+  }, []);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
@@ -395,7 +408,7 @@ export function AdvisorApp() {
     if (window.innerWidth >= 768) setRailOpen(true);
     const timer = window.setTimeout(() => {
       try {
-        const raw = sessionStorage.getItem(LAST_PROMPT_KEY);
+        const raw = sessionStorage.getItem(lastPromptKey());
         if (!raw) return;
         const saved = JSON.parse(raw) as { threadId?: string; messageId?: string; text?: string };
         if (!saved.threadId || !saved.messageId || !saved.text) return;
@@ -606,7 +619,7 @@ export function AdvisorApp() {
         createdAt: Date.now(),
       });
       try {
-        sessionStorage.removeItem(LAST_PROMPT_KEY);
+        sessionStorage.removeItem(lastPromptKey());
       } catch {
         /* The reply is already on screen. */
       }
@@ -1346,6 +1359,7 @@ export function AdvisorApp() {
       {photoPreview && <PhotoLightbox src={photoPreview} onClose={() => setPhotoPreview(null)} />}
       {paywallOpen && (
         <Paywall
+          initialPlan={returnPlan}
           onClose={() => setPaywallOpen(false)}
           onChoose={(next) => {
             useAdvisor.getState().setPlan(next);
@@ -1477,6 +1491,7 @@ function Rail({
         </ul>
       </div>
       <div className="border-t border-line px-4 py-3 text-xs text-muted">
+        <UserButton />
         {plan === "none" ? `${remaining} free responses left` : plan === "annual" ? "Annual member preview" : "Monthly member preview"}
       </div>
     </>
@@ -1502,11 +1517,15 @@ function Rail({
 function Paywall({
   onClose,
   onChoose,
+  initialPlan,
 }: {
   onClose: () => void;
   onChoose: (plan: Exclude<PlanId, "none">) => void;
+  initialPlan: Exclude<PlanId, "none">;
 }) {
-  const [selected, setSelected] = useState<Exclude<PlanId, "none">>("annual");
+  const currentUser = useCurrentUser();
+  const needsSignIn = authEnabled && !currentUser;
+  const [selected, setSelected] = useState(initialPlan);
   const benefits = [
     "Unfiltered read on her behavior",
     "Memory that keeps her name & timeline",
@@ -1604,9 +1623,12 @@ function Paywall({
         <button
           type="button"
           className="mt-4 h-12 w-full rounded-xl bg-[#E8C66A] font-sans text-base font-bold text-black"
-          onClick={() => onChoose(selected)}
+          onClick={() => {
+            if (needsSignIn) window.location.assign("/login?plan=" + selected);
+            else onChoose(selected);
+          }}
         >
-          Continue
+          {needsSignIn ? "Sign in to continue" : "Continue"}
         </button>
         <p className="mt-3 text-center text-xs text-[#8E887E]">Cancel anytime • Instant access • Secure checkout</p>
       </div>
