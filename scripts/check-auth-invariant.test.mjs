@@ -12,6 +12,7 @@ import {
   compareAuthInvariant,
   probeDevAuthEnabled,
 } from "./check-auth-invariant.mjs";
+import { makeWorkspace } from "./app-env-fixture.mjs";
 import { projectRoot } from "./with-app-env.mjs";
 
 /**
@@ -90,9 +91,14 @@ test("only a divergence warns the smoke verdict", () => {
   }
 });
 
-test("the build side resolves the template's shipped app-env", () => {
-  assert.equal(buildAuthEnabled(projectRoot(), {}), false);
-  assert.equal(buildAuthEnabled(projectRoot(), { VITE_AUTH_ENABLED: "true" }), true);
+test("the build enables auth by default and respects file and process flags", (t) => {
+  assert.equal(buildAuthEnabled(makeWorkspace(t), {}), true);
+  const enabled = makeWorkspace(t, "true");
+  const disabled = makeWorkspace(t, "false");
+  assert.equal(buildAuthEnabled(enabled, {}), true);
+  assert.equal(buildAuthEnabled(disabled, {}), false);
+  assert.equal(buildAuthEnabled(disabled, { VITE_AUTH_ENABLED: "true" }), true);
+  assert.equal(buildAuthEnabled(enabled, { VITE_AUTH_ENABLED: "false" }), false);
 });
 
 test("the CLI reports rather than silently passing when run via a symlink", async () => {

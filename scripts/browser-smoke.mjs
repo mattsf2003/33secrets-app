@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { chromium } from "playwright";
 import { checkedOutputPath, checkedUrl } from "./browser-guard.mjs";
@@ -11,6 +11,7 @@ import {
   probeDevAuthEnabled,
 } from "./check-auth-invariant.mjs";
 import {
+  SCREENSHOT_DIR,
   baselineComparison,
   bodyTextPrefix,
   derivedPaths,
@@ -27,10 +28,10 @@ if (args.error) {
 }
 
 const url = checkedUrl(args.url);
-const outPng = checkedOutputPath(args.outPng, ["/workspace"]);
+const outPng = checkedOutputPath(args.outPng, [SCREENSHOT_DIR]);
 const derived = derivedPaths(outPng);
-const mobilePng = checkedOutputPath(derived.mobilePng, ["/workspace"]);
-const outJson = checkedOutputPath(derived.verdictJson, ["/workspace"], "verdict JSON");
+const mobilePng = checkedOutputPath(derived.mobilePng, [SCREENSHOT_DIR]);
+const outJson = checkedOutputPath(derived.verdictJson, [SCREENSHOT_DIR], "verdict JSON");
 
 const MAX_BASELINE_BYTES = 1024 * 1024;
 const baselineRequested = Boolean(args.baseline);
@@ -38,7 +39,7 @@ let baselinePath = null;
 let baselineResolveError = null;
 if (baselineRequested) {
   try {
-    baselinePath = checkedOutputPath(realpathSync(args.baseline), ["/workspace"], "baseline");
+    baselinePath = checkedOutputPath(realpathSync(args.baseline), [SCREENSHOT_DIR], "baseline");
   } catch (err) {
     baselineResolveError = err?.code ?? "unresolvable path";
   }
@@ -91,8 +92,9 @@ function compareAgainstBaseline(verdict) {
 let browser = null;
 try {
   browser = await chromium.launch({
+    channel: process.platform === "darwin" && !existsSync(chromium.executablePath()) ? "chrome" : undefined,
     headless: true,
-    args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    args: ["--disable-dev-shm-usage"],
   });
 
   const viewports = {};
@@ -110,6 +112,9 @@ try {
     const resp = await page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
     const status = resp?.status() ?? 0;
     await page.waitForTimeout(1000);
+    // A cold database can leave the trial counter loading past the first render.
+    await page.locator(".free-preview").filter({ hasText: "Checking free responses…" })
+      .waitFor({ state: "hidden", timeout: timeoutMs });
 
     const title = await page.title();
     const hasCanvas = (await page.locator("canvas").count()) > 0;

@@ -32,6 +32,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { OG_SITE_REL_PATH, readOgSite, siteHasCustomCard } from "./grok-pwa-shared.mjs";
 
+const PROJECT_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+
 // Over this, link scrapers (X card previews included) time out or skip the
 // image, so the card silently fails to unfurl. The og skill's JPEG contract
 // (ffmpeg -q:v 4, ~150-300 KB) exists precisely to stay under it.
@@ -65,7 +67,7 @@ export function ogPendingActive(workspaceRoot, now = Date.now()) {
  */
 export function computeBrandWarnings({
   hasCanvas,
-  workspaceRoot = "/workspace",
+  workspaceRoot = PROJECT_ROOT,
   now = Date.now(),
 }) {
   if (ogPendingActive(workspaceRoot, now)) return [];
@@ -82,7 +84,7 @@ export function computeBrandWarnings({
  */
 function brandWarningsOnDisk({
   hasCanvas,
-  workspaceRoot = "/workspace",
+  workspaceRoot = PROJECT_ROOT,
   cardRequired = false,
 }) {
   const skillPath = join(workspaceRoot, ".grok/skills/og/SKILL.md");
@@ -199,7 +201,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error(JSON.stringify({ ok: false, error: args.error }, null, 2));
     process.exit(1);
   }
-  const workspaceRoot = args.root ?? join(dirname(fileURLToPath(import.meta.url)), "..");
+  const workspaceRoot = args.root ?? PROJECT_ROOT;
   // The caller here is the brand task checking its own work: it is holding the
   // marker (report it, but judge the assets on disk) and it owes a custom card
   // whether or not the app draws to a canvas — unless it was launched for a

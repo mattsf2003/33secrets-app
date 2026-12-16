@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import {
+  SCREENSHOT_DIR,
   baselineComparison,
   bodyTextPrefix,
   compareToBaseline,
@@ -277,9 +278,10 @@ test("baselineComparison fails closed on malformed or wrong-shape baselines", ()
 });
 
 test("parseSmokeArgs defaults", () => {
+  assert.equal(SCREENSHOT_DIR, join(TEMPLATE_ROOT, "screenshots"));
   assert.deepEqual(parseSmokeArgs([], {}), {
     url: "http://127.0.0.1:8080/",
-    outPng: "/workspace/screenshots/app-builder-preview.png",
+    outPng: join(TEMPLATE_ROOT, "screenshots/app-builder-preview.png"),
     baseline: "",
   });
 });
@@ -377,10 +379,10 @@ test("browser-smoke wires the guard and verdict helpers", () => {
   assert.match(src, /from "\.\/browser-smoke-verdict\.mjs"/);
   assert.match(src, /const args = parseSmokeArgs\(process\.argv\.slice\(2\), process\.env\)/);
   assert.match(src, /const url = checkedUrl\(args\.url\)/);
-  assert.match(src, /const outPng = checkedOutputPath\(args\.outPng, \["\/workspace"\]\)/);
-  assert.match(src, /const mobilePng = checkedOutputPath\(derived\.mobilePng, \["\/workspace"\]\)/);
-  assert.match(src, /const outJson = checkedOutputPath\(derived\.verdictJson, \["\/workspace"\]/);
-  assert.match(src, /checkedOutputPath\(realpathSync\(args\.baseline\), \["\/workspace"\]/);
+  assert.match(src, /const outPng = checkedOutputPath\(args\.outPng, \[SCREENSHOT_DIR\]\)/);
+  assert.match(src, /const mobilePng = checkedOutputPath\(derived\.mobilePng, \[SCREENSHOT_DIR\]\)/);
+  assert.match(src, /const outJson = checkedOutputPath\(derived\.verdictJson, \[SCREENSHOT_DIR\]/);
+  assert.match(src, /checkedOutputPath\(realpathSync\(args\.baseline\), \[SCREENSHOT_DIR\]/);
   assert.match(src, /baselinePath === outJson/);
   assert.match(src, /normalizedBodyTextHash\(/);
   assert.match(src, /bodyTextPrefix\(/);

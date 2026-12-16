@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, mkdirSync, symlinkSync } from "node:fs";
+import { makeWorkspace } from "./app-env-fixture.mjs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import {
-  APP_ENV_REL_PATH,
   mergeAppEnv,
   parseAppEnv,
   projectRoot,
@@ -17,13 +16,22 @@ const execFileAsync = promisify(execFile);
 const WRAPPER = join(projectRoot(), "scripts/with-app-env.mjs");
 const PRINT_FLAG = "process.stdout.write(String(process.env.VITE_AUTH_ENABLED));";
 
-function makeWorkspace(appEnvJson) {
-  const root = mkdtempSync(join(tmpdir(), "app-env-"));
-  if (appEnvJson !== undefined) {
-    mkdirSync(join(root, ".grok"), { recursive: true });
-    writeFileSync(join(root, APP_ENV_REL_PATH), appEnvJson);
-  }
-  return root;
+// The wrapper locates app-env relative to its real path, even through a symlink.
+async function wrappedFlag(t, value, { override, symlink = false } = {}) {
+  const root = makeWorkspace(t, value);
+  const scripts = join(root, "scripts");
+  mkdirSync(scripts);
+  copyFileSync(WRAPPER, join(scripts, "with-app-env.mjs"));
+  const link = join(root, "linked-scripts");
+  if (symlink) symlinkSync(scripts, link);
+  const wrapper = join(symlink ? link : scripts, "with-app-env.mjs");
+  const env = override === undefined ? {} : { VITE_AUTH_ENABLED: override };
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    [wrapper, process.execPath, "-e", PRINT_FLAG],
+    { env },
+  );
+  return stdout;
 }
 
 test("keeps VITE_-prefixed string entries", () => {
@@ -41,12 +49,12 @@ test("drops non-VITE keys, non-string values and malformed documents", () => {
   assert.deepEqual(parseAppEnv("null"), {});
 });
 
-test("a missing app-env.json is a clean no-op", () => {
-  assert.deepEqual(readAppEnv(makeWorkspace()), {});
+test("a missing app-env.json is a clean no-op", (t) => {
+  assert.deepEqual(readAppEnv(makeWorkspace(t)), {});
 });
 
-test("reads the app env from a workspace", () => {
-  const root = makeWorkspace('{"VITE_AUTH_ENABLED":"false"}');
+test("reads the app env from a workspace", (t) => {
+  const root = makeWorkspace(t, "false");
   assert.deepEqual(readAppEnv(root), { VITE_AUTH_ENABLED: "false" });
 });
 
@@ -59,37 +67,28 @@ test("an explicit process-env override wins over the file", () => {
   assert.equal(merged.PATH, "/usr/bin");
 });
 
-test("the template ships auth off", () => {
-  assert.deepEqual(readAppEnv(projectRoot()), { VITE_AUTH_ENABLED: "false" });
+test("the wrapper leaves an absent auth flag unset", async (t) => {
+  assert.equal(await wrappedFlag(t, undefined), "undefined");
 });
 
-test("vite loadEnv resolves the wrapped value", () => {
+test("vite loadEnv resolves the wrapped value", (t) => {
   // What `import.meta.env.VITE_AUTH_ENABLED` becomes: loadEnv prefix-matches
   // process.env, so the wrapper's merge has to land before Vite starts.
   // Do not `import { loadEnv } from "vite"` here — Vite 8 loads rolldown
   // native bindings that SIGSEGV the test worker under qemu-user.
-  const root = makeWorkspace('{"VITE_AUTH_ENABLED":"false"}');
+  const root = makeWorkspace(t, "false");
   const merged = mergeAppEnv(readAppEnv(root), { PATH: "/usr/bin" });
   assert.equal(merged.VITE_AUTH_ENABLED, "false");
 });
 
-test("the wrapped command runs with the app env applied", async () => {
-  const { stdout } = await execFileAsync(process.execPath, [
-    WRAPPER,
-    process.execPath,
-    "-e",
-    PRINT_FLAG,
-  ]);
-  assert.equal(stdout, "false");
+test("the wrapped command receives either auth setting", async (t) => {
+  assert.equal(await wrappedFlag(t, "true"), "true");
+  assert.equal(await wrappedFlag(t, "false"), "false");
 });
 
-test("the wrapped command sees an explicit override, not the file value", async () => {
-  const { stdout } = await execFileAsync(
-    process.execPath,
-    [WRAPPER, process.execPath, "-e", PRINT_FLAG],
-    { env: { ...process.env, VITE_AUTH_ENABLED: "true" } },
-  );
-  assert.equal(stdout, "true");
+test("the wrapped command sees an explicit override, not the file value", async (t) => {
+  assert.equal(await wrappedFlag(t, "false", { override: "true" }), "true");
+  assert.equal(await wrappedFlag(t, "true", { override: "false" }), "false");
 });
 
 test("the wrapper propagates the command's exit code", async () => {
@@ -113,16 +112,6 @@ test("a signal-killed command is never reported as success", async () => {
   );
 });
 
-test("the CLI still runs when invoked through a symlinked path", async () => {
-  // node realpaths import.meta.url but not process.argv[1], so a raw comparison
-  // turns the wrapper into a no-op that exits 0 without starting anything.
-  const link = join(mkdtempSync(join(tmpdir(), "app-env-link-")), "scripts");
-  symlinkSync(join(projectRoot(), "scripts"), link);
-  const { stdout } = await execFileAsync(process.execPath, [
-    join(link, "with-app-env.mjs"),
-    process.execPath,
-    "-e",
-    PRINT_FLAG,
-  ]);
-  assert.equal(stdout, "false");
+test("the CLI still runs when invoked through a symlinked path", async (t) => {
+  assert.equal(await wrappedFlag(t, "false", { symlink: true }), "false");
 });
