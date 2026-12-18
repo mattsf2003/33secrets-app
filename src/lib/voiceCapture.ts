@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { encodeSpeech, SpeechBuffer } from "./dictation";
+import { encodeSpeech, microphonePlan, SpeechBuffer } from "./dictation";
 import { holdSpeech } from "./ttsService";
 
 type Transcribe = (audioBase64: string) => Promise<{ ok: true; text: string } | { ok: false; error: string }>;
@@ -42,7 +42,7 @@ export function useVoiceCapture(
   transcribe: Transcribe,
 ) {
   const current = useRef<Session | null>(null);
-  const processing = useRef(true);
+  const processing = useRef<boolean | undefined>(undefined);
   const [phase, setPhase] = useState<"idle" | "starting" | "listening" | "finishing">("idle");
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
   const [micError, setMicError] = useState("");
@@ -144,6 +144,8 @@ export function useVoiceCapture(
       setMicError("Dictation needs a supported browser and a secure connection.");
       return;
     }
+    const { filters, retryOnSilence } = microphonePlan(navigator.userAgent, processing.current);
+    processing.current = filters;
 
     let context: AudioContext;
     try {
@@ -193,7 +195,7 @@ export function useVoiceCapture(
         }),
       ]);
       const microphone = navigator.mediaDevices
-        .getUserMedia({ audio: microphoneSettings(processing.current) })
+        .getUserMedia({ audio: microphoneSettings(filters) })
         .then((stream) => {
           if (current.current !== session) {
             stream.getTracks().forEach((track) => track.stop());
@@ -234,11 +236,10 @@ export function useVoiceCapture(
           setPhase("listening");
         }
         enqueue(session, session.buffer.push(data));
-        if (!session.stopping && session.buffer.shouldRetryInput) {
-          // Try the opposite settings once on the same track, even when
-          // this recording started with filters disabled.
+        if (!session.stopping && retryOnSilence && session.buffer.shouldRetryInput) {
+          // Try the opposite settings once without reopening the microphone.
           const track = session.stream?.getAudioTracks()[0];
-          void track?.applyConstraints?.(microphoneSettings(!processing.current)).catch(() => {
+          void track?.applyConstraints?.(microphoneSettings(!filters)).catch(() => {
             // Unsupported changes leave the original track in use.
           });
         }

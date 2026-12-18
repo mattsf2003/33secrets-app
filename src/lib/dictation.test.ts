@@ -1,9 +1,30 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { encodeSpeech, SpeechBuffer } from "./dictation.ts";
+import { encodeSpeech, microphonePlan, SpeechBuffer } from "./dictation.ts";
 
 const quiet = new Int16Array(320);
 const speech = new Int16Array(320).fill(1500);
+
+test("Android starts unfiltered and an initial pause cannot re-enable filters", () => {
+  const android = "Mozilla/5.0 (Linux; Android 10; K) Chrome/132.0.0.0 Mobile Safari/537.36";
+  const first = microphonePlan(android);
+  assert.deepEqual(first, { filters: false, retryOnSilence: false });
+  const retry = microphonePlan(android, !first.filters);
+  assert.deepEqual(retry, { filters: true, retryOnSilence: true });
+  assert.deepEqual(microphonePlan(android, !retry.filters), first);
+});
+
+test("iPad, iPhone and desktop keep their existing default and accept unfiltered retries", () => {
+  for (const agent of [
+    "Mozilla/5.0 (iPad; CPU OS 18_0)",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+  ]) {
+    assert.deepEqual(microphonePlan(agent), { filters: true, retryOnSilence: true });
+    assert.deepEqual(microphonePlan(agent, false), { filters: false, retryOnSilence: true });
+  }
+});
 
 test("a flat microphone prompts one recovery attempt without uploading silence", () => {
   const buffer = new SpeechBuffer();

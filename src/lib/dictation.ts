@@ -9,6 +9,15 @@ const MIN_RMS = 6; // Ignore near-zero samples even in a very quiet room.
 const NORMAL_RMS = 180;
 const MIN_VOICED_FRAMES = 4;
 
+export function microphonePlan(userAgent: string, preferredFilters?: boolean) {
+  // Android Chrome can open a silent input with voice processing enabled.
+  // Keep the unfiltered setting through an initial pause. A manual retry
+  // can still try filters if this phone needs them.
+  const android = /\bAndroid\b/i.test(userAgent);
+  const filters = preferredFilters ?? !android;
+  return { filters, retryOnSilence: !android || filters };
+}
+
 export class SpeechBuffer {
   private frames: Int16Array[] = [];
   private voiced = 0;
