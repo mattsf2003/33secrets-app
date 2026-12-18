@@ -15,6 +15,8 @@ export class SpeechBuffer {
   private quiet = 0;
   private received = 0;
   private highestRms = 0;
+  private audibleFrames = 0;
+  private lastAudibleFrame = 0;
   private levels: number[] = [];
 
   get hasSignal() {
@@ -26,7 +28,18 @@ export class SpeechBuffer {
   }
 
   get shouldRetryInput() {
-    return this.highestRms < MIN_RMS && this.received === STARTUP_FRAMES;
+    // A startup click can set a high peak even if every subsequent frame
+    // is silent. Check once and don't switch while someone starts speaking.
+    return this.received === STARTUP_FRAMES &&
+      this.audibleFrames < MIN_VOICED_FRAMES &&
+      this.received - this.lastAudibleFrame >= LEAD_FRAMES;
+  }
+
+  get inputSummary() {
+    if (this.received === 0) return "No audio frames arrived.";
+    if (!this.hasSignal) return "No microphone signal.";
+    const seconds = (frames: number) => (frames * 0.02).toFixed(2);
+    return `Signal above minimum for ${seconds(this.audibleFrames)} of ${seconds(this.received)} seconds. Peak ${this.peakDbFS} dBFS.`;
   }
 
   private isVoiced(rms: number) {
@@ -50,6 +63,10 @@ export class SpeechBuffer {
     for (const value of frame) power += value * value;
     const rms = Math.sqrt(power / frame.length);
     this.received++;
+    if (rms >= MIN_RMS) {
+      this.audibleFrames++;
+      this.lastAudibleFrame = this.received;
+    }
     this.highestRms = Math.max(this.highestRms, rms);
     const speech = this.isVoiced(rms);
     this.frames.push(frame);

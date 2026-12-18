@@ -830,9 +830,8 @@ export function AdvisorApp() {
   }
 
   function beginDictation() {
-    stopReading();
+    void voice.start(speakingId ? stopReading : undefined);
     setSpeakingId(null);
-    void voice.start();
   }
 
   async function addFiles(list: FileList | null, target: "composer" | "edit") {
@@ -1254,6 +1253,14 @@ export function AdvisorApp() {
             />
           )}
           <div className="relative mx-auto max-w-3xl">
+            {voice.micError && (
+              <div className="mb-2 flex items-center gap-2 rounded-2xl border border-gold/50 bg-canvas pl-3 text-sm text-white">
+                <p role="alert" className="flex-1 py-2">{voice.micError}</p>
+                <IconButton label="Dismiss microphone error" onClick={voice.dismissError}>
+                  <X className="size-4" />
+                </IconButton>
+              </div>
+            )}
             {(voice.listening || voice.transcribing) && (
               <ListeningBar
                 analyser={voice.analyser}

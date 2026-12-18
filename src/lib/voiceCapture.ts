@@ -45,6 +45,7 @@ export function useVoiceCapture(
   const processing = useRef(true);
   const [phase, setPhase] = useState<"idle" | "starting" | "listening" | "finishing">("idle");
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
+  const [micError, setMicError] = useState("");
 
   const cancel = useCallback(() => {
     const session = current.current;
@@ -128,30 +129,28 @@ export function useVoiceCapture(
       // Some devices only honor audio settings when opening a new track.
       // Change them on the user's next tap, never reopen the mic on a pause.
       processing.current = !processing.current;
-      const level = session.buffer.hasSignal
-        ? `Peak input ${session.buffer.peakDbFS} dBFS.`
-        : "No microphone signal.";
-      toast("Couldn't detect speech. Tap Dictate to try another mic setting.", {
-        description: `${level} Next attempt with audio filters ${processing.current ? "on" : "off"}.`,
-        duration: 8000,
-      });
+      setMicError(
+        `No speech detected. ${session.buffer.inputSummary} Tap the mic to retry with audio filters ${processing.current ? "on" : "off"}.`,
+      );
     }
     cancel();
     return !session.failed;
   }
 
-  async function start() {
+  async function start(stopPlayback?: () => void) {
     if (current.current) return;
+    setMicError("");
     if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext || !window.AudioWorkletNode) {
-      toast("Dictation needs a supported browser and a secure connection.");
+      setMicError("Dictation needs a supported browser and a secure connection.");
       return;
     }
 
     let context: AudioContext;
     try {
+      stopPlayback?.();
       context = new AudioContext();
     } catch {
-      toast("Audio capture is unavailable on this device.");
+      setMicError("Couldn’t start audio. Close other audio apps and tap the mic again.");
       return;
     }
     const session: Session = {
@@ -163,7 +162,6 @@ export function useVoiceCapture(
       heard: false,
     };
     current.current = session;
-    holdSpeech(true);
     setPhase("starting");
 
     const interrupted = () => {
@@ -172,11 +170,27 @@ export function useVoiceCapture(
       toast("Microphone interrupted. Check your draft before sending.");
       void stop();
     };
+    // A permission prompt or device request may never settle. Stop waiting
+    // after 30s and discard any stream that arrives after cancellation.
+    function timeOut() {
+      if (current.current !== session || session.stopping) return;
+      const opened = Boolean(session.stream);
+      cancel();
+      setMicError(opened
+        ? "The microphone opened but no audio arrived. Tap the mic to retry."
+        : "The microphone didn’t open. Check site permissions and tap the mic again.");
+    }
+    let processorFailed = false;
     try {
+      holdSpeech(true);
+      session.startTimer = window.setTimeout(timeOut, 30000);
       // Resume inside the tap gesture, before awaiting the permission dialog.
       const ready = Promise.all([
         context.resume(),
-        context.audioWorklet.addModule("/dictation-processor.js"),
+        context.audioWorklet.addModule("/dictation-processor.js").catch((error) => {
+          processorFailed = true;
+          throw error;
+        }),
       ]);
       const microphone = navigator.mediaDevices
         .getUserMedia({ audio: microphoneSettings(processing.current) })
@@ -186,11 +200,8 @@ export function useVoiceCapture(
             return;
           }
           session.stream = stream;
-          session.startTimer = window.setTimeout(() => {
-            if (current.current !== session || session.stopping) return;
-            cancel();
-            toast("No audio received. Check your microphone and try again.");
-          }, 10000);
+          window.clearTimeout(session.startTimer);
+          session.startTimer = window.setTimeout(timeOut, 10000);
           for (const track of stream.getAudioTracks()) track.onended = interrupted;
         });
       await Promise.all([ready, microphone]);
@@ -223,10 +234,11 @@ export function useVoiceCapture(
           setPhase("listening");
         }
         enqueue(session, session.buffer.push(data));
-        if (!session.stopping && processing.current && session.buffer.shouldRetryInput) {
-          // Try the same track once if input has stayed near zero since startup.
+        if (!session.stopping && session.buffer.shouldRetryInput) {
+          // Try the opposite settings once on the same track, even when
+          // this recording started with filters disabled.
           const track = session.stream?.getAudioTracks()[0];
-          void track?.applyConstraints?.(microphoneSettings(false)).catch(() => {
+          void track?.applyConstraints?.(microphoneSettings(!processing.current)).catch(() => {
             // Unsupported changes leave the original track in use.
           });
         }
@@ -241,11 +253,16 @@ export function useVoiceCapture(
     } catch (error) {
       if (current.current !== session) return;
       cancel();
-      toast(
-        error instanceof DOMException && error.name === "NotAllowedError"
-          ? "Microphone permission is blocked."
-          : "The microphone did not start. Check your input device and try again.",
-      );
+      const reason = error instanceof DOMException ? error.name : "";
+      if (processorFailed) {
+        setMicError("Couldn’t load dictation. Refresh the page and try again.");
+      } else if (reason === "NotAllowedError") {
+        setMicError("Microphone access is blocked. Allow access for this site and tap the mic again.");
+      } else if (reason === "NotReadableError" || reason === "NotFoundError") {
+        setMicError("The microphone is unavailable. Close other recording apps and try again.");
+      } else {
+        setMicError("Audio capture didn’t start. Tap the mic to retry.");
+      }
     }
   }
 
@@ -253,6 +270,8 @@ export function useVoiceCapture(
     listening: phase === "listening" || phase === "starting",
     starting: phase === "starting",
     transcribing: phase === "finishing",
+    micError,
+    dismissError: () => setMicError(""),
     analyser,
     active: () => current.current !== null,
     start,

@@ -18,6 +18,27 @@ test("a flat microphone prompts one recovery attempt without uploading silence",
   assert.equal(buffer.flush()?.length, 20);
 });
 
+test("a brief startup sound followed by silence allows one same-track retry", () => {
+  const buffer = new SpeechBuffer();
+  assert.equal(buffer.inputSummary, "No audio frames arrived.");
+  for (let i = 1; i <= 250; i++) {
+    assert.equal(buffer.push(i === 2 ? speech : quiet), undefined);
+    assert.equal(buffer.shouldRetryInput, i === 100);
+  }
+  assert.equal(buffer.flush(), undefined);
+  assert.match(buffer.inputSummary, /0\.02 of 5\.00 seconds/);
+  for (let i = 0; i < 10; i++) buffer.push(speech);
+  assert.ok(buffer.flush());
+});
+
+test("recovery leaves a word starting at the two-second boundary alone", () => {
+  const buffer = new SpeechBuffer();
+  for (let i = 1; i <= 200; i++) {
+    buffer.push(i >= 99 && i <= 105 ? speech : quiet);
+    assert.equal(buffer.shouldRetryInput, false);
+  }
+});
+
 test("steady quiet noise alone does not trigger transcription or recovery", () => {
   const buffer = new SpeechBuffer();
   const faint = Int16Array.from(quiet, (_, i) => Math.round(100 * Math.sin(i)));

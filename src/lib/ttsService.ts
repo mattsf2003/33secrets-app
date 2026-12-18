@@ -169,8 +169,13 @@ export function stopSpeaking() {
   queue = [];
   finished = null;
   window.clearInterval(keepAlive);
-  if (typeof window !== "undefined" && "speechSynthesis" in window) {
-    window.speechSynthesis.cancel();
+  // Starting dictation must not depend on an idle or unavailable TTS engine.
+  if (active && typeof window !== "undefined") {
+    try {
+      window.speechSynthesis?.cancel();
+    } catch {
+      // The generation change above already invalidated pending callbacks.
+    }
   }
   notify(false);
 }
