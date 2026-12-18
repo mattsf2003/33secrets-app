@@ -182,4 +182,53 @@ test("sandbox publication and retirement preserve pricing through failures and s
     preparePrices(stripe, await getPricing(sql), revised),
     /Unexpected Stripe price/,
   );
+  catalog[2].livemode = false;
+  await t.test(
+    "Preview edits and retirement stay inside the staging sandbox catalog",
+    async (t) => {
+      const original = process.env.VERCEL_ENV;
+      t.after(() => {
+        if (original === undefined) delete process.env.VERCEL_ENV;
+        else process.env.VERCEL_ENV = original;
+      });
+      process.env.VERCEL_ENV = "development";
+      const snapshot = await getPricing(sql);
+      const next = { ...revised, monthly: { amount: 3900, enabled: true } };
+      const dev = await preparePrices(stripe, snapshot, next);
+      const byId = (id) => catalog.find((p) => p.id === id);
+      assert.match(
+        byId(dev.monthly.id).lookup_key,
+        /_development_monthly_v3_3900$/,
+      );
+
+      // Reproduce the unscoped monthly price left by the previous Preview.
+      catalog[2].lookup_key = "33secrets_unlimited_monthly_v2_2995";
+      process.env.VERCEL_ENV = "preview";
+      const preview = await preparePrices(stripe, snapshot, next);
+      assert.notEqual(preview.monthly.id, dev.monthly.id);
+      assert.match(
+        byId(preview.monthly.id).lookup_key,
+        /_staging_monthly_v3_3900$/,
+      );
+      assert.deepEqual(await preparePrices(stripe, snapshot, next), preview);
+      await publish(2, next, preview, "a");
+      await retirePrices(stripe, sql);
+      assert.equal(catalog[2].active, true);
+      assert.equal(
+        (await adminPricing(sql)).history.every((row) => row.archived),
+        true,
+      );
+
+      const restore = await preparePrices(
+        stripe,
+        await getPricing(sql),
+        initial,
+      );
+      await publish(3, initial, restore, "a");
+      await retirePrices(stripe, sql);
+      assert.equal(byId(preview.monthly.id).active, false);
+      assert.equal(byId(dev.monthly.id).active, true);
+      assert.equal(byId(restore.monthly.id).active, true);
+    },
+  );
 });

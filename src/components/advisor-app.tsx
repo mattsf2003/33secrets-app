@@ -58,6 +58,7 @@ import {
 } from "@/lib/store";
 
 const EMPTY_THREADS: Thread[] = [];
+const transferredTrialMessage = "Sign in to access your remaining free responses.";
 function lastPromptKey() {
   return useAdvisor.persist.getOptions().name + "-last-prompt";
 }
@@ -513,7 +514,7 @@ export function AdvisorApp() {
         return;
       }
       if (latest.access === "transferred") {
-        toast("This trial moved to your account. Sign in to continue.", {
+        toast(transferredTrialMessage, {
           action: { label: "Sign in", onClick: () => window.location.assign("/login") },
         });
         return;
@@ -1226,7 +1227,7 @@ export function AdvisorApp() {
           {!unlimited && (
             <p className="free-preview pb-2 text-center tabular-nums">
               {trial?.access === "transferred" ? (
-                <a className="underline" href="/login">Sign in to continue your trial</a>
+                <a className="underline" href="/login">{transferredTrialMessage}</a>
               ) : trial ? (
                 trialLabel(trial.freeResponseCap, trial.remaining)
               ) : trialError ? (

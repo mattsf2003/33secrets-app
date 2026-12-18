@@ -81,12 +81,17 @@ function coverage(
     return null;
   const line = invoice.lines.data.find((line) => {
     const details = line.parent?.subscription_item_details;
+    // Stripe can shorten the item at cancel_at without revising the paid
+    // invoice. Only accept that explicit cutoff within the same paid period.
+    const shortened =
+      sub.cancel_at === item.current_period_end &&
+      item.current_period_end < line.period.end;
     return (
       details?.subscription_item === item.id &&
       !details.proration &&
       id(line.pricing?.price_details?.price) === item.price.id &&
       line.period.start === item.current_period_start &&
-      line.period.end === item.current_period_end
+      (line.period.end === item.current_period_end || shortened)
     );
   });
   if (

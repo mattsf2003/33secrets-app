@@ -298,6 +298,44 @@ test("sandbox billing synchronization", async (t) => {
     },
   );
   await t.test(
+    "a scheduled early cancellation can shorten paid coverage only",
+    async () => {
+      const paidEnd = item.current_period_end;
+      const shortened = now + 75;
+      item.current_period_end = shortened;
+
+      // A shorter item alone, or a different cancellation date, is ambiguous.
+      await assert.rejects(update("unexplainedChange"));
+      sub.cancel_at = shortened + 1;
+      await assert.rejects(update("wrongCutoff"));
+      sub.cancel_at = item.current_period_end = paidEnd + 1;
+      await assert.rejects(update("beyondInvoice"));
+      assert.equal((await record()).paid_until.getTime(), paidEnd * 1000);
+
+      // Stripe keeps the original invoice when cancel_at truncates the item.
+      sub.cancel_at = item.current_period_end = shortened;
+      line.period.start -= 1;
+      await assert.rejects(update("wrongStart"));
+      line.period.start = item.current_period_start;
+      await update("shortened");
+      const row = await record();
+      assert.equal(row.paid_until.getTime(), shortened * 1000);
+      assert.equal(row.cancel_at.getTime(), shortened * 1000);
+      assert.equal(
+        (
+          await one("select paid_until from trial_usage where user_id='buyer'")
+        ).paid_until.getTime(),
+        shortened * 1000,
+      );
+      assert.equal((await usage()).access, "paid");
+
+      sub.cancel_at = null;
+      item.current_period_end = paidEnd;
+      await update("restored");
+      assert.equal((await record()).paid_until.getTime(), paidEnd * 1000);
+    },
+  );
+  await t.test(
     "failed renewal does not extend access and payment recovery restores it",
     async () => {
       const paidEnd = item.current_period_end;
