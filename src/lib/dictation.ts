@@ -2,12 +2,14 @@
 // consonants survive the speech threshold, without accumulating long pauses.
 const LEAD_FRAMES = 15;
 const PAUSE_FRAMES = 45;
-const MAX_FRAMES = 2000;
+export const MAX_FRAMES = 2000;
 const STARTUP_FRAMES = 100; // 2 seconds
 const LEVEL_WINDOW = 50; // 1 second of nonzero audio
 const MIN_RMS = 6; // Ignore near-zero samples even in a very quiet room.
 const NORMAL_RMS = 180;
 const MIN_VOICED_FRAMES = 4;
+const ONSET_WINDOW = 7;
+const TRAILING_FRAMES = 10;
 
 export function microphonePlan(userAgent: string, preferredFilters?: boolean) {
   // Android Chrome can open a silent input with voice processing enabled.
@@ -20,7 +22,8 @@ export function microphonePlan(userAgent: string, preferredFilters?: boolean) {
 
 export class SpeechBuffer {
   private frames: Int16Array[] = [];
-  private voiced = 0;
+  private speaking = false;
+  private onset: number[] = [];
   private quiet = 0;
   private received = 0;
   private highestRms = 0;
@@ -64,7 +67,7 @@ export class SpeechBuffer {
     // keeps soft words from being counted as a pause mid-sentence.
     const sorted = [...this.levels].sort((a, b) => a - b);
     const background = sorted[Math.floor(sorted.length / 5)];
-    return rms > background * (this.voiced >= MIN_VOICED_FRAMES ? 1.8 : 3);
+    return rms > background * (this.speaking ? 1.8 : 3);
   }
 
   push(frame: Int16Array): Int16Array[] | undefined {
@@ -79,15 +82,23 @@ export class SpeechBuffer {
     this.highestRms = Math.max(this.highestRms, rms);
     const speech = this.isVoiced(rms);
     this.frames.push(frame);
-    if (speech) {
-      this.voiced++;
-      this.quiet = 0;
-    } else if (!this.voiced) {
-      if (this.frames.length > LEAD_FRAMES) this.frames.shift();
-      return;
-    } else {
-      this.quiet++;
+    if (!this.speaking) {
+      // Isolated clicks must not add up over a long pause. Require 80 ms
+      // of nearby activity with some variation in level to reject steady hum.
+      this.onset.push(speech ? rms : 0);
+      if (this.onset.length > ONSET_WINDOW) this.onset.shift();
+      const voiced = this.onset.filter(Boolean);
+      if (voiced.length >= MIN_VOICED_FRAMES && Math.max(...voiced) > Math.min(...voiced) * 1.15) {
+        this.speaking = true;
+      } else {
+        // Keep the lead-in and the candidate onset until we know it's speech.
+        if (this.frames.length > LEAD_FRAMES + ONSET_WINDOW) this.frames.shift();
+        return;
+      }
+      const onsetLength = this.onset.length - this.onset.findIndex(Boolean);
+      this.frames = this.frames.slice(-(LEAD_FRAMES + onsetLength));
     }
+    this.quiet = speech ? 0 : this.quiet + 1;
 
     // Split audio for transcription only. The microphone stays open.
     // Prefer a brief word boundary to splitting a long monologue mid-word.
@@ -98,10 +109,13 @@ export class SpeechBuffer {
   }
 
   flush(): Int16Array[] | undefined {
-    const speech = this.voiced >= MIN_VOICED_FRAMES ? this.frames : undefined;
+    // Retain the ends of words, without feeding long tails of silence to STT.
+    const trim = Math.max(0, this.quiet - TRAILING_FRAMES);
+    const speech = this.speaking ? this.frames.slice(0, this.frames.length - trim) : undefined;
     this.frames = [];
     this.quiet = 0;
-    this.voiced = 0;
+    this.speaking = false;
+    this.onset = [];
     return speech;
   }
 }

@@ -1,19 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
-import { encodeSpeech, microphonePlan, SpeechBuffer } from "./dictation";
+import { microphonePlan } from "./dictation";
+import { DictationSession, type Transcribe } from "./dictation-session";
 import { holdSpeech } from "./ttsService";
-
-type Transcribe = (audioBase64: string) => Promise<{ ok: true; text: string } | { ok: false; error: string }>;
 
 type Session = {
   context: AudioContext;
   stream?: MediaStream;
   processor?: AudioWorkletNode;
-  buffer: SpeechBuffer;
-  pending: Promise<void>;
+  dictation: DictationSession;
   stopping: boolean;
-  failed: boolean;
-  heard: boolean;
+  interrupted: boolean;
   startTimer?: number;
   drained?: () => void;
 };
@@ -51,6 +47,7 @@ export function useVoiceCapture(
     const session = current.current;
     if (!session) return;
     current.current = null;
+    session.dictation.cancel();
     releaseMic(session);
     session.drained?.();
     if (session.processor) {
@@ -63,6 +60,11 @@ export function useVoiceCapture(
     setPhase("idle");
   }, []);
 
+  const discard = useCallback(() => {
+    cancel();
+    setMicError("");
+  }, [cancel]);
+
   useEffect(() => {
     window.addEventListener("pagehide", cancel);
     return () => {
@@ -71,32 +73,6 @@ export function useVoiceCapture(
     };
   }, [cancel]);
 
-  function enqueue(session: Session, frames?: Int16Array[]) {
-    if (!frames || current.current !== session) return;
-    session.heard = true;
-    // Keep results in speech order even if another phrase finishes while a
-    // request is running. Read the latest draft so typed edits survive.
-    session.pending = session.pending.then(async () => {
-      if (current.current !== session) return;
-      try {
-        const result = await transcribe(encodeSpeech(frames));
-        if (current.current !== session) return;
-        if (result.ok) {
-          const draft = readBox();
-          const space = draft && !/\s$/.test(draft) ? " " : "";
-          writeBox(draft + space + result.text.trim());
-          return;
-        }
-        toast(result.error);
-      } catch {
-        if (current.current !== session) return;
-        toast("Part of your dictation could not be transcribed. Check your draft.");
-      }
-      // Never automatically send an incomplete prompt.
-      session.failed = true;
-    });
-  }
-
   async function stop(): Promise<boolean> {
     const session = current.current;
     if (!session || session.stopping) return false;
@@ -104,6 +80,7 @@ export function useVoiceCapture(
     releaseMic(session);
     const processor = session.processor;
     if (!processor) {
+      if (session.interrupted) setMicError("Microphone interrupted. Tap Dictate to retry.");
       cancel();
       return false;
     }
@@ -111,7 +88,10 @@ export function useVoiceCapture(
     setAnalyser(null);
     // Drain the last partial frame. A suspended audio context cannot reply.
     await new Promise<void>((resolve) => {
-      const timer = window.setTimeout(resolve, 250);
+      const timer = window.setTimeout(() => {
+        session.interrupted = true;
+        resolve();
+      }, 1000);
       session.drained = () => {
         window.clearTimeout(timer);
         resolve();
@@ -119,22 +99,24 @@ export function useVoiceCapture(
       processor.port.postMessage("finish");
     });
     if (current.current !== session) return false;
-    processor.port.close();
+    processor.port.onmessage = null;
     if (session.context.state !== "closed") void session.context.close();
-    enqueue(session, session.buffer.flush());
-    await session.pending;
+    const result = await session.dictation.finish();
     if (current.current !== session) return false;
-    if (!session.heard && !session.failed) {
-      session.failed = true;
+    if (session.interrupted) {
+      setMicError("Microphone interrupted. Check your draft before sending.");
+    } else if (result.status === "review") {
+      setMicError(result.message);
+    } else if (result.status === "silent") {
       // Some devices only honor audio settings when opening a new track.
       // Change them on the user's next tap, never reopen the mic on a pause.
       processing.current = !processing.current;
       setMicError(
-        `No speech detected. ${session.buffer.inputSummary} Tap the mic to retry with audio filters ${processing.current ? "on" : "off"}.`,
+        `No speech detected. ${session.dictation.buffer.inputSummary} Tap the mic to retry with audio filters ${processing.current ? "on" : "off"}.`,
       );
     }
     cancel();
-    return !session.failed;
+    return !session.interrupted && result.status === "ready";
   }
 
   async function start(stopPlayback?: () => void) {
@@ -157,19 +139,21 @@ export function useVoiceCapture(
     }
     const session: Session = {
       context,
-      buffer: new SpeechBuffer(),
-      pending: Promise.resolve(),
+      dictation: new DictationSession(transcribe, (text) => {
+        // Read when the result arrives so intervening typed edits survive.
+        const draft = readBox();
+        const space = draft && !/\s$/.test(draft) ? " " : "";
+        writeBox(draft + space + text);
+      }),
       stopping: false,
-      failed: false,
-      heard: false,
+      interrupted: false,
     };
     current.current = session;
     setPhase("starting");
 
     const interrupted = () => {
       if (current.current !== session || session.stopping) return;
-      session.failed = true;
-      toast("Microphone interrupted. Check your draft before sending.");
+      session.interrupted = true;
       void stop();
     };
     // A permission prompt or device request may never settle. Stop waiting
@@ -235,8 +219,8 @@ export function useVoiceCapture(
           setAnalyser(meter);
           setPhase("listening");
         }
-        enqueue(session, session.buffer.push(data));
-        if (!session.stopping && retryOnSilence && session.buffer.shouldRetryInput) {
+        session.dictation.push(data);
+        if (!session.stopping && retryOnSilence && session.dictation.buffer.shouldRetryInput) {
           // Try the opposite settings once without reopening the microphone.
           const track = session.stream?.getAudioTracks()[0];
           void track?.applyConstraints?.(microphoneSettings(!filters)).catch(() => {
@@ -254,10 +238,10 @@ export function useVoiceCapture(
     } catch (error) {
       if (current.current !== session) return;
       cancel();
-      const reason = error instanceof DOMException ? error.name : "";
+      const reason = error && typeof error === "object" && "name" in error ? error.name : "";
       if (processorFailed) {
         setMicError("Couldn’t load dictation. Refresh the page and try again.");
-      } else if (reason === "NotAllowedError") {
+      } else if (reason === "NotAllowedError" || reason === "SecurityError") {
         setMicError("Microphone access is blocked. Allow access for this site and tap the mic again.");
       } else if (reason === "NotReadableError" || reason === "NotFoundError") {
         setMicError("The microphone is unavailable. Close other recording apps and try again.");
@@ -277,6 +261,6 @@ export function useVoiceCapture(
     active: () => current.current !== null,
     start,
     stop,
-    cancel,
+    cancel: discard,
   };
 }

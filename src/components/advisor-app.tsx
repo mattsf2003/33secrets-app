@@ -582,6 +582,7 @@ export function AdvisorApp() {
     const allowScripture =
       faithAsk || scriptureState.responsesSinceScripture >= scriptureState.nextScriptureInterval;
 
+    if (!revising) voice.dismissError();
     setDraft("");
     draftRef.current = "";
     setAttachments([]);

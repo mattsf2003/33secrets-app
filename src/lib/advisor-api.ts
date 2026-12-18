@@ -516,6 +516,12 @@ export const transcribeAudio = createServerFn({ method: "POST" })
     const model = process.env.AI_STT_MODEL?.trim();
     if (!apiKey || !model) return { ok: false as const, error: "Dictation is not configured." };
     if (!allowCall()) return { ok: false as const, error: "Transcription is busy. Check your draft." };
+    const started = Date.now();
+    // Only timing and outcome. Never log the recording, transcript or response body.
+    const timing = () => ({
+      audioMs: Math.round((data.audioBase64.length * 0.75 - 44) / 32),
+      elapsedMs: Date.now() - started,
+    });
     try {
       const response = await fetch("https://ai-gateway.vercel.sh/v4/ai/transcription-model", {
         method: "POST",
@@ -530,14 +536,18 @@ export const transcribeAudio = createServerFn({ method: "POST" })
         signal: AbortSignal.timeout(30_000),
       });
       if (!response.ok) {
-        console.error("advisor transcription failed", response.status, response.headers.get("x-vercel-id"));
+        console.error("advisor transcription failed", response.status, response.headers.get("x-vercel-id"), timing());
         return { ok: false as const, error: "Transcription failed. Check your draft before sending." };
       }
       const body = (await response.json()) as { text?: string };
       const text = body.text?.trim();
-      if (!text) return { ok: false as const, error: "No speech was recognized. Check your draft." };
+      if (!text) {
+        console.warn("advisor transcription empty", timing());
+        return { ok: false as const, reason: "no-speech" as const, error: "No speech was recognized." };
+      }
       return { ok: true as const, text: maskProfanity(text) };
     } catch {
+      console.error("advisor transcription unavailable", timing());
       return { ok: false as const, error: "Transcription could not be reached. Check your draft." };
     }
   });
