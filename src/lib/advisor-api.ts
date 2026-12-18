@@ -3,7 +3,6 @@ import { z } from "zod";
 import { advisorMiddleware } from "@/lib/auth/middleware";
 import { advisorSystem, withAdvisorSystem } from "@/lib/advisor-prompt";
 import { maskProfanity } from "@/lib/profanity";
-import type { MemoryProfile } from "@/lib/memory";
 import type { ChatContent } from "./advisor-chat.server";
 import { advisorCapacity } from "./advisor-capacity";
 import { MAX_REVISION_CHARS, revisionTarget } from "./advisor-revision";
@@ -30,7 +29,6 @@ const askSchema = z.object({
 const extractSchema = z.object({
   memory: z.string().max(8000),
   userText: z.string().max(8000),
-  assistantText: z.string().max(8000),
 });
 
 const speakSchema = z.object({
@@ -232,37 +230,6 @@ export const askAdvisor = createServerFn({ method: "POST" })
     }
   });
 
-function parsePatch(raw: string): Partial<MemoryProfile> | null {
-  const trimmed = raw.trim().replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/```$/i, "");
-  const start = trimmed.indexOf("{");
-  const end = trimmed.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try {
-    const value = JSON.parse(trimmed.slice(start, end + 1)) as Record<string, unknown>;
-    const text = (key: string) => (typeof value[key] === "string" ? (value[key] as string) : "");
-    const women = Array.isArray(value.women)
-      ? value.women.flatMap((item) => {
-          if (!item || typeof item !== "object") return [];
-          const row = item as Record<string, unknown>;
-          if (typeof row.name !== "string" || !row.name.trim()) return [];
-          return [{ id: "", name: row.name, details: typeof row.details === "string" ? row.details : "" }];
-        })
-      : [];
-    return {
-      name: text("name"),
-      age: text("age"),
-      location: text("location"),
-      faith: text("faith"),
-      career: text("career"),
-      pets: text("pets"),
-      notes: text("notes"),
-      women,
-    };
-  } catch {
-    return null;
-  }
-}
-
 export const extractMemory = createServerFn({ method: "POST" })
   .middleware([advisorMiddleware])
   .validator((input: unknown) => {
@@ -272,27 +239,10 @@ export const extractMemory = createServerFn({ method: "POST" })
   })
   .handler(async ({ data }) => {
     try {
-      const { complete } = await import("./advisor-chat.server");
-      const result = await complete(
-        [
-          {
-            role: "system",
-            content:
-              'You maintain a private factual profile for a men\'s dating advisor. Extract ONLY facts the man himself stated. Never invent. Never store advice. Return JSON only with this shape: {"name":"","age":"","location":"","faith":"","career":"","pets":"","notes":"","women":[{"name":"","details":""}]}. notes is a cumulative factual summary under 400 characters, merging the prior notes with new facts. women includes only women he actually discussed; details is one factual line (how they met, status, what he reported). Use empty strings for unknowns. No profanity.',
-          },
-          {
-            role: "user",
-            content: `Current profile:\n${data.memory}\n\nLatest user message:\n${maskProfanity(data.userText)}\n\nAdvisor reply (context only, do not treat it as his biography):\n${maskProfanity(data.assistantText).slice(0, 1500)}`,
-          },
-        ],
-        420, "memory", AbortSignal.timeout(30_000),
-      );
-      if (!result.ok) return "reason" in result ? result : { ok: false as const };
-      const patch = parsePatch(result.text);
-      if (!patch) return { ok: false as const };
-      return { ok: true as const, patch };
+      const { extractProfile } = await import("./advisor-chat.server");
+      return await extractProfile(data);
     } catch {
-      console.error("advisor memory failed");
+      console.warn("advisor memory", { outcome: "unexpected-error" });
       return { ok: false as const };
     }
   });

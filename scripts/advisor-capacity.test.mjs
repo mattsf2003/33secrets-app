@@ -1,14 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createCapacityGuard, retrySeconds } from "../src/lib/advisor-capacity.ts";
-import { complete, completeFully, reviseAnswer } from "../src/lib/advisor-chat.server.ts";
+import { complete, completeFully, extractProfile, reviseAnswer } from "../src/lib/advisor-chat.server.ts";
 import { answerWords, revisionTarget, MAX_REVISION_CHARS } from "../src/lib/advisor-revision.ts";
 import { createMemoryQueue, needsMemory } from "../src/lib/advisor-memory-queue.ts";
 
 const prompt = "Suggest a coffee invitation for a first date.";
 const user = { role: "user", content: prompt };
 const answered = { role: "assistant", content: "Reply" };
-const job = { threadId: "one", messageId: "turn", text: prompt };
+const job = { threadId: "one", messageId: "turn", createdAt: 100 };
 
 test("memory runs once for new, changed or previously unanswered text", () => {
   assert.equal(needsMemory(prompt), true);
@@ -179,7 +179,7 @@ test("429 is terminal for chat, blocks background calls and keeps logs private",
   assert.equal(result.reason, "rate-limit");
   assert.equal(result.source, "gateway");
   assert.equal(result.retryAfterSeconds, 23);
-  const memory = await complete([user], 420, "memory", signal);
+  const memory = await complete([user], 1200, "memory", signal);
   assert.equal(memory.reason, "rate-limit");
   assert.equal(fetch.mock.callCount(), 1);
   assert.deepEqual(
@@ -201,7 +201,7 @@ test("a throttled continuation cannot settle a trial slot as successful", async 
 
 test("memory does not retry transient failures in the foreground", async (t) => {
   const { fetch, error } = gateway(t, [new Response("private upstream details", { status: 503 })]);
-  const result = await complete([user], 420, "memory", new AbortController().signal);
+  const result = await complete([user], 1200, "memory", new AbortController().signal);
   assert.equal(result.ok, false);
   assert.equal(fetch.mock.callCount(), 1);
   assert.equal(JSON.stringify(error.mock.calls[0].arguments).includes("private upstream details"), false);
@@ -211,11 +211,11 @@ test("queued memory yields to chat, coalesces edits, then retries a 429 only onc
   t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   const calls = [];
   const queue = createMemoryQueue(async (turn) => {
-    calls.push(turn.text);
+    calls.push(turn.createdAt);
     return 5;
   });
   queue.add(job);
-  queue.add({ ...job, text: "changed" });
+  queue.add({ ...job, createdAt: 200 });
   queue.pause(true);
   t.mock.timers.tick(10000);
   assert.deepEqual(calls, []);
@@ -224,13 +224,13 @@ test("queued memory yields to chat, coalesces edits, then retries a 429 only onc
   assert.deepEqual(calls, []);
   t.mock.timers.tick(1);
   await Promise.resolve();
-  assert.deepEqual(calls, ["changed"]);
+  assert.deepEqual(calls, [200]);
   t.mock.timers.tick(6499);
   assert.equal(calls.length, 1);
   t.mock.timers.tick(1);
   await Promise.resolve();
   t.mock.timers.tick(60000);
-  assert.deepEqual(calls, ["changed", "changed"]);
+  assert.deepEqual(calls, [200, 200]);
 });
 
 test("clearing the vault invalidates in-flight and queued background work", async (t) => {
@@ -238,7 +238,7 @@ test("clearing the vault invalidates in-flight and queued background work", asyn
   const writes = [];
   const queue = createMemoryQueue(async (turn, valid) => {
     await Promise.resolve();
-    if (valid()) writes.push(turn.text);
+    if (valid()) writes.push(turn.createdAt);
   });
   queue.add(job);
   queue.add({ ...job, messageId: "another" });
@@ -248,4 +248,90 @@ test("clearing the vault invalidates in-flight and queued background work", asyn
   await Promise.resolve();
   t.mock.timers.tick(60000);
   assert.deepEqual(writes, []);
+});
+
+const profile = {
+  name: "Milo", age: "", location: "Raleigh", faith: "", career: "", pets: "",
+  notes: "", women: [{ name: "Sarah", details: "Met at a cafe." }],
+};
+const memoryInput = { memory: "private old facts", userText: "My name is Milo and I live in Raleigh." };
+
+test("memory uses its own budget, temperature and strict schema without altering chat", async (t) => {
+  const { fetch } = gateway(t, [reply(JSON.stringify(profile)), reply("hello")]);
+  const info = t.mock.method(console, "info", () => {});
+  const result = await extractProfile(memoryInput);
+  assert.deepEqual(result.patch, { ...profile, women: [{ ...profile.women[0], id: "" }] });
+  await complete([user], 4096, "chat", new AbortController().signal);
+  const [memory, chat] = fetch.mock.calls.map(call => JSON.parse(call.arguments[1].body));
+  assert.equal(memory.temperature, 0.1);
+  assert.equal(memory.max_tokens, 1200);
+  assert.equal(memory.response_format.type, "json_schema");
+  const { strict, schema } = memory.response_format.json_schema;
+  assert.equal(strict, true);
+  assert.equal(schema.additionalProperties, false);
+  assert.equal(schema.properties.women.items.additionalProperties, false);
+  assert.deepEqual(schema.required.sort(), Object.keys(profile).sort());
+  assert.deepEqual(JSON.parse(memory.messages[1].content), {
+    currentProfile: memoryInput.memory, latestMessage: memoryInput.userText,
+  });
+  assert.equal(chat.temperature, 0.6);
+  assert.equal(chat.max_tokens, 4096);
+  assert.equal(chat.response_format, undefined);
+  assert.deepEqual(info.mock.calls[0].arguments, ["advisor memory", { outcome: "extracted" }]);
+});
+
+test("truncated, malformed and invalid memory responses cannot partially update the vault", async (t) => {
+  const cases = [
+    reply(JSON.stringify(profile), "length"),
+    reply('{"name":"Milo","location":"Ral', "length"),
+    reply('{"name":"Milo",'),
+    reply('{}'),
+    reply(JSON.stringify({ ...profile, age: 32 })),
+    reply(JSON.stringify({ ...profile, women: [{ name: " ", details: "Private" }] })),
+    reply(JSON.stringify({ ...profile, notes: "a".repeat(501) })),
+    reply(JSON.stringify({ ...profile, unexpected: "value" })),
+  ];
+  const count = cases.length;
+  const { fetch, warn } = gateway(t, cases);
+  for (let i = 0; i < count; i++) {
+    const result = await extractProfile(memoryInput);
+    assert.equal(result.ok, false);
+    assert.equal(result.patch, undefined);
+    assert.ok(result.retryAfterSeconds > 0);
+  }
+  assert.equal(fetch.mock.callCount(), count);
+  assert.deepEqual(warn.mock.calls.filter(c => c.arguments[0] === "advisor memory").map(c => c.arguments[1].outcome), [
+    "truncated", "truncated", "invalid-json", "invalid-schema", "invalid-schema",
+    "invalid-fields", "invalid-fields", "invalid-schema",
+  ]);
+  const logs = JSON.stringify(warn.mock.calls.map(c => c.arguments));
+  for (const privateText of ["Milo", "Raleigh", "private", "Sarah", "test-only"]) {
+    assert.ok(!logs.includes(privateText));
+  }
+});
+
+test("an empty but valid response is a no-op, while transient failures and 429s can be retried", async (t) => {
+  const blank = { ...profile, name: "", location: "", women: [] };
+  const { fetch } = gateway(t, [
+    reply(JSON.stringify(blank)), new Response(null, { status: 400 }),
+    new Response(null, { status: 503 }), throttle(),
+  ]);
+  const info = t.mock.method(console, "info", () => {});
+  assert.deepEqual(await extractProfile(memoryInput), { ok: true, patch: null });
+  assert.equal(info.mock.calls[0].arguments[1].outcome, "no-facts");
+  assert.equal((await extractProfile(memoryInput)).retryAfterSeconds, undefined);
+  assert.ok((await extractProfile(memoryInput)).retryAfterSeconds > 0);
+  assert.equal((await extractProfile(memoryInput)).retryAfterSeconds, 23);
+  assert.equal(fetch.mock.callCount(), 4);
+});
+
+test("memory budget diagnostics report only numeric usage, including empty truncated output", async t => {
+  const { warn } = gateway(t, [Response.json({
+    choices: [{ finish_reason: "length", message: { content: "" } }],
+    usage: { completion_tokens: 1200, completion_tokens_details: { reasoning_tokens: 1199, private: "Milo" } },
+  })]);
+  assert.ok((await extractProfile(memoryInput)).retryAfterSeconds > 0);
+  assert.deepEqual(warn.mock.calls[0].arguments, [
+    "advisor memory budget", { limit: 1200, completionTokens: 1200, reasoningTokens: 1199 },
+  ]);
 });

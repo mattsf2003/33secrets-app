@@ -29,7 +29,13 @@ export function advisorSystem(options: {
   memory: string;
   scripture: keyof typeof scriptureNote;
 }): string {
-  return `${advisorPrompt}\n\n### USER_MEMORY_PROFILE\n${options.memory}${scriptureNote[options.scripture]}`;
+  return `${advisorPrompt}
+
+### MEMORY
+Use new facts in this conversation immediately. Memory updates happen separately. Never claim a fact was saved, updated or deleted, or promise future recall. If asked about saved facts, refer to the Memory Vault.
+
+### USER_MEMORY_PROFILE
+${options.memory}${scriptureNote[options.scripture]}`;
 }
 
 // A resize edits one historical turn. Its own context and source answer take

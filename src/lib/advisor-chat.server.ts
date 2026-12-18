@@ -1,4 +1,5 @@
 import { advisorCapacity, type RateLimit } from "./advisor-capacity.ts";
+import { memoryMessages, memorySettings, parseMemory } from "./advisor-memory.server.ts";
 import { revisionSystem } from "./advisor-prompt.ts";
 import { answerWords, type RevisionTarget } from "./advisor-revision.ts";
 import { maskProfanity } from "./profanity.ts";
@@ -43,7 +44,7 @@ export async function complete(
   operation: "chat" | "memory" | "continuation" | "revision" | "correction",
   signal: AbortSignal,
   allowRetry = operation === "chat" || operation === "continuation",
-): Promise<RateLimit | { ok: false; error: string } | { ok: true; text: string; truncated: boolean }> {
+): Promise<RateLimit | { ok: false; error: string; retryable?: boolean } | { ok: true; text: string; truncated: boolean }> {
   signal.throwIfAborted();
   const apiKey = process.env.AI_GATEWAY_API_KEY?.trim();
   if (!apiKey) return { ok: false, error: "The advisor is offline in this preview. (Offline)" };
@@ -62,14 +63,16 @@ export async function complete(
       },
       body: JSON.stringify({
         model,
-        temperature: operation === "revision" || operation === "correction" ? 0.25 : 0.6,
-        max_tokens: tokens,
+        ...(operation === "memory" ? memorySettings : {
+          temperature: operation === "revision" || operation === "correction" ? 0.25 : 0.6,
+          max_tokens: tokens,
+        }),
         messages,
       }),
       signal,
     });
   } catch (error) {
-    if (signal.aborted) return { ok: false, error: "The advisor timed out. Try again. (Timeout)" };
+    if (signal.aborted) return { ok: false, retryable: true, error: "The advisor timed out. Try again. (Timeout)" };
     const name = error instanceof Error ? error.name : "";
     console.error("advisor request failed", { operation, model, cause: "network" });
     if (allowRetry) {
@@ -77,10 +80,11 @@ export async function complete(
       return complete(messages, tokens, operation, signal, false);
     }
     if (name === "TimeoutError" || name === "AbortError") {
-      return { ok: false, error: "The advisor timed out after 90 seconds. Try again. (Timeout)" };
+      return { ok: false, retryable: true, error: "The advisor timed out after 90 seconds. Try again. (Timeout)" };
     }
     return {
       ok: false,
+      retryable: true,
       error: "The advisor could not be reached. The server may be temporarily unreachable. (Network)",
     };
   }
@@ -102,23 +106,53 @@ export async function complete(
     ) {
       return complete(messages, 2048, operation, signal, false);
     }
-    return { ok: false, error: `${httpFailure(res.status)} (Error ${res.status})` };
+    return { ok: false, retryable: res.status === 408 || res.status >= 500, error: `${httpFailure(res.status)} (Error ${res.status})` };
   }
   try {
     const body = (await res.json()) as {
       choices?: { finish_reason?: string; message?: { content?: string } }[];
+      usage?: { completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } };
     };
     const choice = body.choices?.[0];
+    if (operation === "memory" && choice?.finish_reason === "length") {
+      // Capture the budget split even if the provider ran out before emitting any JSON.
+      const total = body.usage?.completion_tokens;
+      const reasoning = body.usage?.completion_tokens_details?.reasoning_tokens;
+      console.warn("advisor memory budget", {
+        limit: memorySettings.max_tokens,
+        completionTokens: Number.isSafeInteger(total) ? total : undefined,
+        reasoningTokens: Number.isSafeInteger(reasoning) ? reasoning : undefined,
+      });
+    }
     const text = choice?.message?.content?.trim() ?? "";
-    if (!text) return { ok: false, error: "The advisor came back empty. Try again. (Error 502)" };
+    if (!text) return { ok: false, retryable: true, error: "The advisor came back empty. Try again. (Error 502)" };
     return { ok: true, text, truncated: choice?.finish_reason === "length" };
   } catch {
     console.error("advisor request failed", { operation, model, cause: "bad json" });
     return {
       ok: false,
+      retryable: true,
       error: "The advisor could not be reached. The server may be temporarily unreachable. (Error 502)",
     };
   }
+}
+
+// One call per job attempt. Only the background queue may schedule a retry.
+export async function extractProfile(data: { memory: string; userText: string }) {
+  const result = await complete(memoryMessages(data), memorySettings.max_tokens, "memory", AbortSignal.timeout(30_000));
+  if (!result.ok) {
+    if ("reason" in result) return result;
+    console.warn("advisor memory", { outcome: result.retryable ? "transient-failure" : "unavailable" });
+    return { ok: false as const, retryAfterSeconds: result.retryable ? 5 : undefined };
+  }
+  const parsed = result.truncated ? { ok: false as const, cause: "truncated" } : parseMemory(result.text);
+  if (!parsed.ok) {
+    console.warn("advisor memory", { outcome: parsed.cause });
+    return { ok: false as const, retryAfterSeconds: 2 };
+  }
+  // A valid empty update is expected for many ordinary questions.
+  console.info("advisor memory", { outcome: parsed.hasFacts ? "extracted" : "no-facts" });
+  return { ok: true as const, patch: parsed.hasFacts ? parsed.patch : null };
 }
 
 // Both attempts share the caller's reservation, deadline and capacity guard.

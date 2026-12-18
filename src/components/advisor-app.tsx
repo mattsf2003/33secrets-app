@@ -47,7 +47,7 @@ import { memoryForPrompt, mergeMemory, EMPTY_MEMORY, type MemoryProfile } from "
 import { maskOnBoundary, maskProfanity } from "@/lib/profanity";
 import { readAloud, stopReading } from "@/lib/readAloud";
 import { trialLabel } from "@/lib/free-responses";
-import { createMemoryQueue, needsMemory } from "@/lib/advisor-memory-queue";
+import { createMemoryQueue, memorySource, needsMemory } from "@/lib/advisor-memory-queue";
 import { revisionTarget, type RevisionMode } from "@/lib/advisor-revision";
 import { capacityError } from "@/lib/advisor-capacity";
 import { useAdvisorCooldown } from "@/lib/use-advisor-cooldown";
@@ -483,30 +483,33 @@ export function AdvisorApp() {
     return () => window.removeEventListener("pointerdown", close);
   }, [holdId]);
 
-  const [memoryQueue] = useState(() => createMemoryQueue(async (job, valid) => {
-    function currentAnswer() {
-      const messages = useAdvisor.getState().threads.find(row => row.id === job.threadId)?.messages;
-      const index = messages?.findIndex(row => row.id === job.messageId) ?? -1;
-      if (!messages || index < 0 || messages[index].content !== job.text) return;
-      const answer = messages[index + 1];
-      if (answer?.role === "assistant" && !answer.error) return answer.content;
-    }
-    const reply = currentAnswer();
-    if (!reply) return;
-    const base = useAdvisor.getState().memory;
-    const result = await extract({
-      data: {
-        memory: memoryForPrompt(base).slice(0, 8000),
-        userText: job.text.slice(0, 8000),
-        assistantText: reply.slice(0, 1500),
-      },
-    });
-    if (!result.ok) return "retryAfterSeconds" in result ? result.retryAfterSeconds : undefined;
-    if (valid() && currentAnswer() && useAdvisor.getState().memory === base) {
-      useAdvisor.getState().setMemory(mergeMemory(base, result.patch));
-    }
-  }));
-  useEffect(() => () => memoryQueue.clear(), [memoryQueue]);
+  const [memoryQueue] = useState(() => {
+    // Home mounts the advisor only after hydrating this guest or account.
+    const scope = useAdvisor.persist.getOptions().name;
+    return createMemoryQueue(async (job, valid) => {
+      const currentText = () => useAdvisor.persist.getOptions().name === scope
+        ? memorySource(useAdvisor.getState().threads, job)
+        : undefined;
+      const userText = currentText();
+      if (!userText) return;
+      const base = useAdvisor.getState().memory;
+      const result = await extract({
+        data: {
+          memory: memoryForPrompt(base).slice(0, 8000),
+          userText: userText.slice(0, 8000),
+        },
+      });
+      if (!result.ok) return "retryAfterSeconds" in result ? result.retryAfterSeconds : undefined;
+      if (!result.patch) return;
+      if (valid() && currentText() === userText && useAdvisor.getState().memory === base) {
+        useAdvisor.getState().setMemory(mergeMemory(base, result.patch));
+      }
+    }, scope);
+  });
+  useEffect(() => {
+    memoryQueue.resume();
+    return () => memoryQueue.stop();
+  }, [memoryQueue]);
   useEffect(() => {
     memoryQueue.pause(pending, cooldown.until);
   }, [pending, cooldown.until, memoryQueue]);
@@ -702,8 +705,12 @@ export function AdvisorApp() {
         useAdvisor.getState().updateMessage(threadId, source.id, { content: result.text });
         return;
       }
-      if (revising) useAdvisor.getState().replaceUserAndDropTail(threadId, stored.id, stored);
-      else ensureUserMessage(threadId, stored);
+      if (revising) {
+        // A retry of the same prompt still owns any pending extraction.
+        const prior = thread.messages[index];
+        if (prior.content === display) stored.createdAt = prior.createdAt;
+        useAdvisor.getState().replaceUserAndDropTail(threadId, stored.id, stored);
+      } else ensureUserMessage(threadId, stored);
       useAdvisor.getState().appendMessage(threadId, {
         id: crypto.randomUUID(),
         role: "assistant",
@@ -717,7 +724,7 @@ export function AdvisorApp() {
       }
       useAdvisor.getState().noteScripture(allowScripture);
       if (needsMemory(display, thread.messages[index], thread.messages[index + 1])) {
-        memoryQueue.add({ threadId, messageId: stored.id, text: display });
+        memoryQueue.add({ threadId, messageId: stored.id, createdAt: stored.createdAt });
       }
     } catch {
       if (token !== requestRef.current) return;
@@ -1702,11 +1709,17 @@ function Paywall({
 }
 
 function MemoryVault({ memory, onSave, onClose }: { memory: MemoryProfile; onSave: (value: MemoryProfile) => void; onClose: () => void }) {
-  const [draft, setDraft] = useState(memory);
+  // Keep manual edits while reflecting pending updates to untouched fields.
+  const [edited, setEdited] = useState<Partial<MemoryProfile>>({});
+  const draft = { ...memory, ...edited };
   const [confirmClear, setConfirmClear] = useState(false);
 
   function setField(key: keyof Omit<MemoryProfile, "women">, value: string) {
-    setDraft((current) => ({ ...current, [key]: value }));
+    setEdited({ ...edited, [key]: value });
+  }
+
+  function setWomen(women: MemoryProfile["women"]) {
+    setEdited({ ...edited, women });
   }
 
   return (
@@ -1751,10 +1764,7 @@ function MemoryVault({ memory, onSave, onClose }: { memory: MemoryProfile; onSav
             type="button"
             className="text-sm text-gold"
             onClick={() =>
-              setDraft((current) => ({
-                ...current,
-                women: [...current.women, { id: crypto.randomUUID(), name: "", details: "" }],
-              }))
+              setWomen([...draft.women, { id: crypto.randomUUID(), name: "", details: "" }])
             }
           >
             Add
@@ -1769,12 +1779,11 @@ function MemoryVault({ memory, onSave, onClose }: { memory: MemoryProfile; onSav
                 placeholder="Name"
                 aria-label="Her name"
                 onChange={(event) =>
-                  setDraft((current) => ({
-                    ...current,
-                    women: current.women.map((item) =>
+                  setWomen(
+                    draft.women.map((item) =>
                       item.id === woman.id ? { ...item, name: event.target.value } : item,
                     ),
-                  }))
+                  )
                 }
                 className="h-11 rounded-lg border border-line bg-canvas px-3 text-sm outline-none"
               />
@@ -1783,12 +1792,11 @@ function MemoryVault({ memory, onSave, onClose }: { memory: MemoryProfile; onSav
                 placeholder="How you met, status, what you saw"
                 aria-label="Details"
                 onChange={(event) =>
-                  setDraft((current) => ({
-                    ...current,
-                    women: current.women.map((item) =>
+                  setWomen(
+                    draft.women.map((item) =>
                       item.id === woman.id ? { ...item, details: event.target.value } : item,
                     ),
-                  }))
+                  )
                 }
                 className="h-11 rounded-lg border border-line bg-canvas px-3 text-sm outline-none"
               />
@@ -1797,10 +1805,7 @@ function MemoryVault({ memory, onSave, onClose }: { memory: MemoryProfile; onSav
                 aria-label={`Remove ${woman.name || "entry"}`}
                 className="flex h-11 items-center justify-center rounded-lg px-3 text-muted"
                 onClick={() =>
-                  setDraft((current) => ({
-                    ...current,
-                    women: current.women.filter((item) => item.id !== woman.id),
-                  }))
+                  setWomen(draft.women.filter((item) => item.id !== woman.id))
                 }
               >
                 <X className="size-4" />
@@ -1815,7 +1820,7 @@ function MemoryVault({ memory, onSave, onClose }: { memory: MemoryProfile; onSav
             type="button"
             className="text-sm text-gold"
             onClick={() => {
-              setDraft(EMPTY_MEMORY);
+              setEdited({});
               onSave(EMPTY_MEMORY);
               setConfirmClear(false);
               toast("Saved facts cleared.");
