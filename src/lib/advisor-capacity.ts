@@ -4,7 +4,7 @@ const WINDOW_MS = 60_000;
 const MAX_CALLS = 40;
 const MEMORY_CEILING = MAX_CALLS - 4;
 
-type Operation = "chat" | "continuation" | "memory" | "speech" | "transcription";
+type Operation = "chat" | "revision" | "correction" | "continuation" | "memory" | "speech" | "transcription";
 export type RateLimit = {
   ok: false;
   reason: "rate-limit";

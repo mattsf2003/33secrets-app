@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { UserButton } from "@/lib/auth/gates";
 import { useCurrentUser } from "@/lib/auth/use-current-user";
 import { authEnabled } from "@/lib/auth/client";
@@ -48,6 +48,7 @@ import { maskOnBoundary, maskProfanity } from "@/lib/profanity";
 import { readAloud, stopReading } from "@/lib/readAloud";
 import { trialLabel } from "@/lib/free-responses";
 import { createMemoryQueue, needsMemory } from "@/lib/advisor-memory-queue";
+import { revisionTarget, type RevisionMode } from "@/lib/advisor-revision";
 import { capacityError } from "@/lib/advisor-capacity";
 import { useAdvisorCooldown } from "@/lib/use-advisor-cooldown";
 import { useTrialLimit } from "@/lib/use-trial-limit";
@@ -366,6 +367,8 @@ export function AdvisorApp() {
   const [renameValue, setRenameValue] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [pending, setPending] = useState(false);
+  const [resizingId, setResizingId] = useState<string | null>(null);
+  const showPendingAtEnd = pending && !resizingId;
   const cooldown = useAdvisorCooldown();
   const chatDisabled = pending || cooldown.seconds > 0;
   const [speakingId, setSpeakingId] = useState<string | null>(null);
@@ -460,7 +463,7 @@ export function AdvisorApp() {
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
-  }, [activeId, active?.messages?.length, pending]);
+  }, [activeId, active?.messages?.length, showPendingAtEnd]);
 
   useEffect(() => {
     return () => {
@@ -514,6 +517,7 @@ export function AdvisorApp() {
     attachments?: Attachment[];
     mode: "new" | "revise";
     userMessageId?: string;
+    answerId?: string;
   }) {
     const files = (options.attachments ?? []).slice(0, MAX_ATTACHMENTS);
     const clean = maskProfanity(options.text).trim();
@@ -565,6 +569,15 @@ export function AdvisorApp() {
     const revising = options.mode === "revise";
     const index = revising ? thread.messages.findIndex(item => item.id === stored.id) : thread.messages.length;
     if (index < 0) return;
+    const source = options.length === "auto" ? undefined : thread.messages[index + 1];
+    if (options.length !== "auto") {
+      if (!source || source.role !== "assistant" || source.error || source.id !== options.answerId ||
+          !revisionTarget(source.content, options.length)) return;
+      if (speakingId === source.id) {
+        stopReading();
+        setSpeakingId(null);
+      }
+    }
     // Keep the original reply until its replacement succeeds. A concurrent
     // paywall or failed edit must never delete an existing conversation.
     if (!revising) {
@@ -606,7 +619,8 @@ export function AdvisorApp() {
       setAttachments([]);
       if (boxRef.current) boxRef.current.style.height = "auto";
     }
-    setEditing(null);
+    if (!source) setEditing(null);
+    setResizingId(source?.id ?? null);
     setPending(true);
     setMenuOpen(false);
     const token = ++requestRef.current;
@@ -621,7 +635,8 @@ export function AdvisorApp() {
               requestId,
               engine: "grok",
               lengthModifier: options.length,
-              memory: memoryForPrompt(useAdvisor.getState().memory).slice(0, 8000),
+              previousAnswer: source?.content,
+              memory: source ? "" : memoryForPrompt(useAdvisor.getState().memory).slice(0, 8000),
               messages: payload,
               imageDataUrls: images.length ? images : undefined,
               scripture: allowScripture ? "allow" : "forbid",
@@ -654,7 +669,7 @@ export function AdvisorApp() {
 
     try {
       let result = await askOnce();
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      for (let attempt = 0; !source && attempt < 2; attempt += 1) {
         if (token !== requestRef.current) return;
         if (result.ok || "reason" in result || !/unreachable|timed out|\(Timeout\)|\(Network\)|\(Server\)|Error 5\d\d/i.test(result.error)) break;
         await new Promise((resolve) => window.setTimeout(resolve, 2000));
@@ -667,7 +682,7 @@ export function AdvisorApp() {
         if (limited) cooldown.start(limited);
         if ("reason" in result && result.reason === "limit") setPaywallOpen(true);
         if (revising) {
-          if (editing) setEditing(editing);
+          if (!source && editing) setEditing(editing);
           if (!limited) toast(result.error);
           return;
         }
@@ -679,6 +694,12 @@ export function AdvisorApp() {
           createdAt: Date.now(),
           error: true,
         });
+        return;
+      }
+      if (source) {
+        // A length change edits only this answer. Keep later turns and the
+        // original files intact, without reprocessing memory or scripture.
+        useAdvisor.getState().updateMessage(threadId, source.id, { content: result.text });
         return;
       }
       if (revising) useAdvisor.getState().replaceUserAndDropTail(threadId, stored.id, stored);
@@ -701,7 +722,7 @@ export function AdvisorApp() {
     } catch {
       if (token !== requestRef.current) return;
       if (revising) {
-        if (editing) setEditing(editing);
+        if (!source && editing) setEditing(editing);
         toast("Couldn’t update this reply. Try again.");
         return;
       }
@@ -715,17 +736,20 @@ export function AdvisorApp() {
       });
     } finally {
       afterReply();
-      if (token === requestRef.current) setPending(false);
+      if (token === requestRef.current) {
+        setPending(false);
+        setResizingId(null);
+      }
     }
   }
 
-  async function sendDraft(length: LengthMode = "auto") {
+  async function sendDraft() {
     if (chatDisabled) return;
     if (voice.active() && !(await voice.stop())) return;
     const text = draftRef.current.trim();
     void runAdvisor({
       text,
-      length,
+      length: "auto",
       attachments,
       mode: "new",
     });
@@ -742,6 +766,7 @@ export function AdvisorApp() {
       attachments: prior.files?.length ? prior.files : filesFromLegacy(prior.id, prior.images),
       mode: "revise",
       userMessageId: prior.id,
+      answerId: message.id,
     });
   }
 
@@ -1189,12 +1214,13 @@ export function AdvisorApp() {
                             {speakingId === message.id ? <Square className="size-4" /> : <Volume2 className="size-4" />}
                           </TextAction>
                         )}
-                        <TextAction label="Shorter" disabled={chatDisabled} onClick={() => rerun(message, "shorter")}>
-                          <ActionGlyph kind="down" />
-                        </TextAction>
-                        <TextAction label="Longer" disabled={chatDisabled} onClick={() => rerun(message, "longer")}>
-                          <ActionGlyph kind="up" />
-                        </TextAction>
+                        {!message.error && (
+                          <RevisionActions
+                            text={message.content}
+                            disabled={chatDisabled}
+                            revise={(mode) => rerun(message, mode)}
+                          />
+                        )}
                         <TextAction label="Try again" disabled={chatDisabled} onClick={() => rerun(message, "auto")}>
                           <ActionGlyph kind="retry" />
                         </TextAction>
@@ -1238,10 +1264,11 @@ export function AdvisorApp() {
                           </>
                         )}
                       </div>
+                      {resizingId === message.id && <p role="status" className="working-line">Revising this answer…</p>}
                     </article>
                   ),
                 )}
-                {pending && <p className="working-line">33 SECRETS is working...</p>}
+                {showPendingAtEnd && <p className="working-line">33 SECRETS is working...</p>}
                 <div ref={endRef} />
               </div>
             )}
@@ -1916,6 +1943,26 @@ function ActionGlyph({ kind }: { kind: "down" | "up" | "retry" }) {
         strokeLinejoin="round"
       />
     </svg>
+  );
+}
+
+function RevisionActions({ text, disabled, revise }: {
+  text: string;
+  disabled: boolean;
+  revise: (mode: RevisionMode) => void;
+}) {
+  // Typing a draft or ticking the cooldown should not recount the whole thread.
+  const shorter = useMemo(() => revisionTarget(text, "shorter"), [text]);
+  const longer = useMemo(() => revisionTarget(text, "longer"), [text]);
+  return (
+    <>
+      <TextAction label="Shorter" disabled={disabled || !shorter} onClick={() => revise("shorter")}>
+        <ActionGlyph kind="down" />
+      </TextAction>
+      <TextAction label="Longer" disabled={disabled || !longer} onClick={() => revise("longer")}>
+        <ActionGlyph kind="up" />
+      </TextAction>
+    </>
   );
 }
 

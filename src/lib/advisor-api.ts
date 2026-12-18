@@ -6,19 +6,13 @@ import { maskProfanity } from "@/lib/profanity";
 import type { MemoryProfile } from "@/lib/memory";
 import type { ChatContent } from "./advisor-chat.server";
 import { advisorCapacity } from "./advisor-capacity";
-
-const LENGTH = {
-  auto: "",
-  shorter:
-    "\n\n[USER REQUESTED SHORTER RESPONSE: Condense your answer into one tight, high-impact paragraph.]",
-  longer:
-    "\n\n[USER REQUESTED LONGER RESPONSE: Expand into a deep, multi-paragraph strategic breakdown with evolutionary psychology.]",
-} as const;
+import { MAX_REVISION_CHARS, revisionTarget } from "./advisor-revision";
 
 const askSchema = z.object({
   requestId: z.uuid(),
   engine: z.enum(["grok", "chatgpt", "gemini"]),
   lengthModifier: z.enum(["auto", "shorter", "longer"]),
+  previousAnswer: z.string().max(MAX_REVISION_CHARS).optional(),
   memory: z.string().max(8000),
   messages: z
     .array(
@@ -150,6 +144,7 @@ export const askAdvisor = createServerFn({ method: "POST" })
       requestId: row.requestId,
       engine: row.engine === "chatgpt" || row.engine === "gemini" ? row.engine : "grok",
       lengthModifier: row.lengthModifier === "shorter" || row.lengthModifier === "longer" ? row.lengthModifier : "auto",
+      previousAnswer: row.lengthModifier === "shorter" || row.lengthModifier === "longer" ? row.previousAnswer : undefined,
       memory: typeof row.memory === "string" ? row.memory.slice(0, 8000) : "",
       messages,
       imageDataUrls: images?.length ? images : undefined,
@@ -161,7 +156,6 @@ export const askAdvisor = createServerFn({ method: "POST" })
       const memory = data.memory.slice(0, 8000);
       const system = advisorSystem({
         memory,
-        lengthNote: LENGTH[data.lengthModifier],
         scripture: data.scripture,
       });
       const withSystem = (turns: { role: "user" | "assistant" | "system"; content: ChatContent }[]) =>
@@ -184,9 +178,19 @@ export const askAdvisor = createServerFn({ method: "POST" })
           ];
         }
       }
-      const maxTokens = data.lengthModifier === "longer" ? 8192 : 4096;
-      const { completeFully } = await import("./advisor-chat.server");
+      const { completeFully, reviseAnswer } = await import("./advisor-chat.server");
       const { withTrial } = await import("./limited-reply.server");
+      if (data.lengthModifier !== "auto") {
+        const source = maskProfanity(data.previousAnswer?.trim() ?? "");
+        const target = revisionTarget(source, data.lengthModifier);
+        if (!target || POISON.test(source) || images.length !== (data.imageDataUrls?.length ?? 0)) {
+          return { ok: false as const, error: "This answer can’t be revised. The original is unchanged." };
+        }
+        return await withTrial(context.userId, data.requestId, (signal) =>
+          reviseAnswer(history, source, target, signal),
+        );
+      }
+      const maxTokens = 4096;
       return await withTrial(context.userId, data.requestId, async (signal) => {
         let result = await completeFully(withSystem(history), maxTokens, signal);
         if (!result.ok && /\(Error 400\)/.test(result.error) && history.length > 1) {

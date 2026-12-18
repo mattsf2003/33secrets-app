@@ -1,4 +1,6 @@
 import { advisorCapacity, type RateLimit } from "./advisor-capacity.ts";
+import { revisionSystem } from "./advisor-prompt.ts";
+import { answerWords, type RevisionTarget } from "./advisor-revision.ts";
 import { maskProfanity } from "./profanity.ts";
 
 export type ChatContent =
@@ -38,9 +40,9 @@ function httpFailure(status: number): string {
 export async function complete(
   messages: { role: string; content: ChatContent }[],
   maxTokens: number,
-  operation: "chat" | "memory" | "continuation",
+  operation: "chat" | "memory" | "continuation" | "revision" | "correction",
   signal: AbortSignal,
-  allowRetry = operation !== "memory",
+  allowRetry = operation === "chat" || operation === "continuation",
 ): Promise<RateLimit | { ok: false; error: string } | { ok: true; text: string; truncated: boolean }> {
   signal.throwIfAborted();
   const apiKey = process.env.AI_GATEWAY_API_KEY?.trim();
@@ -60,7 +62,7 @@ export async function complete(
       },
       body: JSON.stringify({
         model,
-        temperature: 0.6,
+        temperature: operation === "revision" || operation === "correction" ? 0.25 : 0.6,
         max_tokens: tokens,
         messages,
       }),
@@ -117,6 +119,46 @@ export async function complete(
       error: "The advisor could not be reached. The server may be temporarily unreachable. (Error 502)",
     };
   }
+}
+
+// Both attempts share the caller's reservation, deadline and capacity guard.
+// Never drop the source, fall back to text-only, or continue a partial edit.
+export async function reviseAnswer(
+  history: { role: "assistant" | "user"; content: ChatContent }[],
+  source: string,
+  target: RevisionTarget,
+  signal: AbortSignal,
+) {
+  const { mode, words, low, high, min, max } = target;
+  const goal = low === high ? `${low} words` : `${low}–${high} words`;
+  const guidance = mode === "shorter"
+    ? "Cut repetition, secondary examples and unnecessary explanation. Retain the essential details."
+    : "Expand the existing points naturally. For advice, add useful reasoning or an example. For a message or summary, elaborate only on the details already given.";
+  const instruction = `Make the preceding ${words}-word answer ${mode}. Aim for ${goal}. ${guidance}`;
+  const turns = [
+    { role: "system", content: revisionSystem },
+    ...history,
+    { role: "assistant", content: source },
+  ];
+  let correction = "";
+  for (const operation of ["revision", "correction"] as const) {
+    const result = await complete(
+      [...turns, { role: "user", content: instruction + correction }],
+      8192,
+      operation,
+      signal,
+    );
+    if (!result.ok) return result;
+    const text = maskProfanity(closeMarkdown(result.text));
+    const count = answerWords(text);
+    if (!result.truncated && count >= min && count <= max) return { ok: true as const, text };
+    const issue = result.truncated ? "was cut off" : `had ${count} words`;
+    correction = ` Your last attempt ${issue}. Rewrite the original answer in ${goal}. Count silently before returning the complete revision.`;
+  }
+  return {
+    ok: false as const,
+    error: `Couldn’t make this answer ${mode}. The original is unchanged. No free response was used.`,
+  };
 }
 
 export async function completeFully(

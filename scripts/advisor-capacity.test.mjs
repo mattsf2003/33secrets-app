@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createCapacityGuard, retrySeconds } from "../src/lib/advisor-capacity.ts";
-import { complete, completeFully } from "../src/lib/advisor-chat.server.ts";
+import { complete, completeFully, reviseAnswer } from "../src/lib/advisor-chat.server.ts";
+import { answerWords, revisionTarget, MAX_REVISION_CHARS } from "../src/lib/advisor-revision.ts";
 import { createMemoryQueue, needsMemory } from "../src/lib/advisor-memory-queue.ts";
 
 const prompt = "Suggest a coffee invitation for a first date.";
@@ -69,6 +70,106 @@ function gateway(t, responses) {
 }
 
 const throttle = () => new Response("private upstream details", { status: 429, headers: { "retry-after": "23" } });
+
+const words = (count) => "coffee ".repeat(count).trim();
+const reply = (content, finish_reason = "stop") =>
+  Response.json({ choices: [{ finish_reason, message: { content } }] });
+const revise = (text, mode, history = [user]) =>
+  reviseAnswer(history, text, revisionTarget(text, mode), new AbortController().signal);
+
+test("revision targets use the displayed text, with allowances for very short and long answers", () => {
+  assert.equal(answerWords("1. **Let's** meet at 6:15.\n2) Café — first-date spot!"), 7);
+  assert.equal(answerWords("... 🕛"), 0);
+  assert.equal(revisionTarget("   ", "longer"), null);
+  assert.equal(revisionTarget("x".repeat(MAX_REVISION_CHARS + 1), "longer"), null);
+  assert.equal(revisionTarget("Coffee. Ten minutes. My treat.", "shorter"), null);
+  assert.equal(revisionTarget(words(6), "shorter").max, 5);
+  assert.equal(revisionTarget(words(1000), "longer"), null);
+  assert.equal(revisionTarget(words(999), "longer").max, 1200);
+  assert.deepEqual(revisionTarget(words(200), "shorter"), {
+    mode: "shorter", words: 200, low: 100, high: 120, min: 70, max: 160,
+  });
+  assert.deepEqual(revisionTarget(words(200), "longer"), {
+    mode: "longer", words: 200, low: 300, high: 400, min: 250, max: 500,
+  });
+});
+
+test("repeated revisions always move in the requested direction and reach a stopping point", () => {
+  for (const mode of ["shorter", "longer"]) {
+    let count = 50;
+    for (let step = 0; step < 30; step++) {
+      const target = revisionTarget(words(count), mode);
+      if (!target) break;
+      assert.ok(target.min <= target.low && target.low <= target.high && target.high <= target.max);
+      if (mode === "shorter") assert.ok(target.max < count);
+      else assert.ok(target.min > count);
+      count = mode === "shorter" ? target.max : target.min;
+    }
+    assert.equal(revisionTarget(words(count), mode), null);
+  }
+});
+
+test("Longer corrects a shorter invitation using the original answer and screenshots both times", async (t) => {
+  const source = "Coffee. Ten minutes. My treat.";
+  const expanded = "Want to grab coffee for ten minutes? My treat.";
+  const history = [user, answered, { role: "user", content: [
+    { type: "text", text: "Reply to this." },
+    { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } },
+    { type: "image_url", image_url: { url: "data:image/png;base64,AQ==" } },
+  ] }];
+  const { fetch } = gateway(t, [reply("Coffee sometime this week?"), reply(expanded)]);
+  assert.deepEqual(await revise(source, "longer", history), { ok: true, text: expanded });
+  assert.equal(fetch.mock.callCount(), 2);
+  for (const [i, call] of fetch.mock.calls.entries()) {
+    const { messages } = JSON.parse(call.arguments[1].body);
+    assert.equal(messages[0].role, "system");
+    assert.doesNotMatch(messages[0].content, /Match length to the question|USER_MEMORY_PROFILE/);
+    assert.deepEqual(messages.slice(1, -1), [...history, { role: "assistant", content: source }]);
+    assert.equal(messages.at(-1).role, "user");
+    assert.match(messages.at(-1).content, /5-word answer longer/);
+    if (i) assert.match(messages.at(-1).content, /had 4 words/);
+  }
+});
+
+test("Shorter and Longer alternate against the latest successful revision", async (t) => {
+  const { fetch } = gateway(t, [reply(words(55)), reply(words(90))]);
+  const first = await revise(words(100), "shorter");
+  assert.ok(first.ok);
+  assert.ok((await revise(first.text, "longer")).ok);
+  assert.equal(fetch.mock.callCount(), 2);
+  const { messages } = JSON.parse(fetch.mock.calls[1].arguments[1].body);
+  assert.equal(messages.at(-2).content, first.text);
+  assert.match(messages.at(-1).content, /55-word answer longer/);
+});
+
+test("two misses or a truncated correction never return a replacement or start a continuation", async (t) => {
+  const { fetch } = gateway(t, [reply(words(150)), reply(words(93)), reply(words(60), "length"), reply(words(55), "length")]);
+  for (let i = 1; i <= 2; i++) {
+    const result = await revise(words(100), "shorter");
+    assert.equal(result.ok, false);
+    assert.equal(result.text, undefined);
+    assert.match(result.error, /original is unchanged/);
+    assert.equal(fetch.mock.callCount(), i * 2);
+  }
+});
+
+test("a 429 on a correction ends the revision and honors the same cooldown", async (t) => {
+  const { fetch, warn } = gateway(t, [reply(words(100)), throttle()]);
+  const result = await revise(words(100), "shorter");
+  assert.equal(result.reason, "rate-limit");
+  assert.equal(result.retryAfterSeconds, 23);
+  assert.equal(warn.mock.calls[0].arguments[1].operation, "correction");
+  assert.equal((await revise(words(100), "longer")).reason, "rate-limit");
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test("no retries or text-only fallback on a revision request failure", async (t) => {
+  const { fetch } = gateway(t, [new Response(null, { status: 503 }), throttle()]);
+  assert.equal((await revise(words(100), "shorter")).ok, false);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal((await revise(words(100), "longer")).reason, "rate-limit");
+  assert.equal(fetch.mock.callCount(), 2);
+});
 
 test("429 is terminal for chat, blocks background calls and keeps logs private", async (t) => {
   const { fetch, warn, error } = gateway(t, [throttle()]);
