@@ -113,7 +113,14 @@ export function useVoiceCapture(
     enqueue(session, session.buffer.flush());
     await session.pending;
     if (current.current !== session) return false;
-    if (!session.heard && !readBox().trim()) toast("No speech detected. Try dictating again.");
+    if (!session.heard && !session.failed) {
+      session.failed = true;
+      toast(
+        session.buffer.hasSignal
+          ? "No clear speech detected. Try speaking closer to the microphone."
+          : "No microphone signal. Check mic access, disconnect Bluetooth audio and close other recording apps.",
+      );
+    }
     cancel();
     return !session.failed;
   }
@@ -146,6 +153,7 @@ export function useVoiceCapture(
 
     const interrupted = () => {
       if (current.current !== session || session.stopping) return;
+      session.failed = true;
       toast("Microphone interrupted. Check your draft before sending.");
       void stop();
     };
@@ -178,7 +186,12 @@ export function useVoiceCapture(
       const source = context.createMediaStreamSource(session.stream);
       const meter = context.createAnalyser();
       meter.fftSize = 256;
-      const processor = new AudioWorkletNode(context, "dictation", { numberOfOutputs: 0 });
+      // Downmix multi-channel microphones before the worklet reads channel 0.
+      const processor = new AudioWorkletNode(context, "dictation", {
+        channelCount: 1,
+        channelCountMode: "explicit",
+        outputChannelCount: [1],
+      });
       session.processor = processor;
       processor.onprocessorerror = interrupted;
       processor.port.onmessage = ({ data }: MessageEvent<Int16Array | null>) => {
@@ -195,9 +208,27 @@ export function useVoiceCapture(
           setPhase("listening");
         }
         enqueue(session, session.buffer.push(data));
+        if (!session.stopping && session.buffer.shouldRetryInput) {
+          // Try the same live track without voice processing once, only if
+          // every sample since startup was zero. Never cycle mic permission.
+          const track = session.stream?.getAudioTracks()[0];
+          void track?.applyConstraints?.({
+            channelCount: 1,
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+          }).catch(() => {
+            // Unsupported changes leave the original track in use.
+          });
+        }
       };
       source.connect(meter);
       meter.connect(processor);
+      // Keep the graph rendering on mobile without playing the mic back.
+      const silent = context.createGain();
+      silent.gain.value = 0;
+      processor.connect(silent);
+      silent.connect(context.destination);
     } catch (error) {
       if (current.current !== session) return;
       cancel();

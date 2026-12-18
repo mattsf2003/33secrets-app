@@ -5,6 +5,30 @@ import { encodeSpeech, SpeechBuffer } from "./dictation.ts";
 const quiet = new Int16Array(320);
 const speech = new Int16Array(320).fill(1500);
 
+test("a flat microphone prompts one recovery attempt without uploading silence", () => {
+  const buffer = new SpeechBuffer();
+  for (let i = 1; i <= 750; i++) {
+    assert.equal(buffer.push(quiet), undefined);
+    assert.equal(buffer.shouldRetryInput, i === 100);
+  }
+  assert.equal(buffer.hasSignal, false);
+  assert.equal(buffer.flush(), undefined);
+  for (let i = 0; i < 20; i++) buffer.push(speech);
+  assert.equal(buffer.hasSignal, true);
+  assert.equal(buffer.flush()?.length, 20);
+});
+
+test("quiet nonzero input is distinguished from a silent microphone", () => {
+  const buffer = new SpeechBuffer();
+  const faint = Int16Array.from(quiet, (_, i) => Math.round(100 * Math.sin(i)));
+  for (let i = 0; i < 300; i++) {
+    assert.equal(buffer.push(faint), undefined);
+    assert.equal(buffer.shouldRetryInput, false);
+  }
+  assert.equal(buffer.flush(), undefined);
+  assert.equal(buffer.hasSignal, true);
+});
+
 test("pauses finish one phrase without closing capture or uploading silence", () => {
   const buffer = new SpeechBuffer();
   for (const seconds of [2, 5, 15]) {
@@ -12,6 +36,7 @@ test("pauses finish one phrase without closing capture or uploading silence", ()
     let chunks = 0;
     for (let i = 0; i < seconds * 50; i++) {
       const phrase = buffer.push(quiet);
+      assert.equal(buffer.shouldRetryInput, false);
       if (phrase) {
         chunks++;
         assert.equal(phrase.filter((frame) => frame === speech).length, 20);

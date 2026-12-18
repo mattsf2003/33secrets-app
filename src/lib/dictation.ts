@@ -3,15 +3,30 @@
 const LEAD_FRAMES = 15;
 const PAUSE_FRAMES = 45;
 const MAX_FRAMES = 2000;
+const SILENT_START_FRAMES = 100; // 2 seconds of digital silence
 
 export class SpeechBuffer {
   private frames: Int16Array[] = [];
   private voiced = 0;
   private quiet = 0;
+  private silentStart = 0;
+  private signal = false;
+
+  get hasSignal() {
+    return this.signal;
+  }
+
+  get shouldRetryInput() {
+    return !this.signal && this.silentStart === SILENT_START_FRAMES;
+  }
 
   push(frame: Int16Array): Int16Array[] | undefined {
     let power = 0;
     for (const value of frame) power += value * value;
+    // Track input for the entire mic session, across phrase flushes. Quiet
+    // samples still mean the microphone is delivering a signal.
+    if (power > 0) this.signal = true;
+    else if (!this.signal) this.silentStart++;
     const speech = power / frame.length > 180 ** 2;
     this.frames.push(frame);
     if (speech) {
