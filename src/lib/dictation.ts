@@ -3,31 +3,55 @@
 const LEAD_FRAMES = 15;
 const PAUSE_FRAMES = 45;
 const MAX_FRAMES = 2000;
-const SILENT_START_FRAMES = 100; // 2 seconds of digital silence
+const STARTUP_FRAMES = 100; // 2 seconds
+const LEVEL_WINDOW = 50; // 1 second of nonzero audio
+const MIN_RMS = 6; // Ignore near-zero samples even in a very quiet room.
+const NORMAL_RMS = 180;
+const MIN_VOICED_FRAMES = 4;
 
 export class SpeechBuffer {
   private frames: Int16Array[] = [];
   private voiced = 0;
   private quiet = 0;
-  private silentStart = 0;
-  private signal = false;
+  private received = 0;
+  private highestRms = 0;
+  private levels: number[] = [];
 
   get hasSignal() {
-    return this.signal;
+    return this.highestRms > 0;
+  }
+
+  get peakDbFS() {
+    return Math.round(20 * Math.log10(this.highestRms / 32768));
   }
 
   get shouldRetryInput() {
-    return !this.signal && this.silentStart === SILENT_START_FRAMES;
+    return this.highestRms < MIN_RMS && this.received === STARTUP_FRAMES;
+  }
+
+  private isVoiced(rms: number) {
+    // Digital silence from a phone's noise suppressor doesn't measure room noise.
+    if (rms === 0) return false;
+    this.levels.push(rms);
+    if (this.levels.length > LEVEL_WINDOW) this.levels.shift();
+    if (rms > NORMAL_RMS) return true;
+    if (rms < MIN_RMS) return false;
+
+    // Use the quieter fifth of recent frames to estimate background level.
+    // Require a 3x rise to start. Once speech is established, a smaller rise
+    // keeps soft words from being counted as a pause mid-sentence.
+    const sorted = [...this.levels].sort((a, b) => a - b);
+    const background = sorted[Math.floor(sorted.length / 5)];
+    return rms > background * (this.voiced >= MIN_VOICED_FRAMES ? 1.8 : 3);
   }
 
   push(frame: Int16Array): Int16Array[] | undefined {
     let power = 0;
     for (const value of frame) power += value * value;
-    // Track input for the entire mic session, across phrase flushes. Quiet
-    // samples still mean the microphone is delivering a signal.
-    if (power > 0) this.signal = true;
-    else if (!this.signal) this.silentStart++;
-    const speech = power / frame.length > 180 ** 2;
+    const rms = Math.sqrt(power / frame.length);
+    this.received++;
+    this.highestRms = Math.max(this.highestRms, rms);
+    const speech = this.isVoiced(rms);
     this.frames.push(frame);
     if (speech) {
       this.voiced++;
@@ -48,7 +72,7 @@ export class SpeechBuffer {
   }
 
   flush(): Int16Array[] | undefined {
-    const speech = this.voiced >= 4 ? this.frames : undefined;
+    const speech = this.voiced >= MIN_VOICED_FRAMES ? this.frames : undefined;
     this.frames = [];
     this.quiet = 0;
     this.voiced = 0;
@@ -73,9 +97,18 @@ export function encodeSpeech(frames: Int16Array[]): string {
   header.setUint16(34, 16, true);
   bytes.set(ascii.encode("data"), 36);
   header.setUint32(40, size, true);
+  // Boost only faint phrases, after detection. A single gain for the entire
+  // phrase keeps natural changes in volume and leaves normal audio untouched.
+  let peak = 0;
+  for (const frame of frames) {
+    for (const value of frame) peak = Math.max(peak, Math.abs(value));
+    if (peak >= 1024) break;
+  }
+  const gain = peak > 0 && peak < 1024 ? Math.min(128, 4096 / peak) : 1;
   let offset = 44;
   for (const frame of frames) {
-    bytes.set(new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength), offset);
+    const pcm = gain === 1 ? frame : frame.map((sample) => Math.round(sample * gain));
+    bytes.set(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength), offset);
     offset += frame.byteLength;
   }
   let binary = "";

@@ -18,6 +18,15 @@ type Session = {
   drained?: () => void;
 };
 
+function microphoneSettings(processing: boolean): MediaTrackConstraints {
+  return {
+    channelCount: 1,
+    echoCancellation: processing,
+    noiseSuppression: processing,
+    autoGainControl: processing,
+  };
+}
+
 function releaseMic(session: Session) {
   window.clearTimeout(session.startTimer);
   for (const track of session.stream?.getTracks() ?? []) {
@@ -33,6 +42,7 @@ export function useVoiceCapture(
   transcribe: Transcribe,
 ) {
   const current = useRef<Session | null>(null);
+  const processing = useRef(true);
   const [phase, setPhase] = useState<"idle" | "starting" | "listening" | "finishing">("idle");
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
 
@@ -115,11 +125,16 @@ export function useVoiceCapture(
     if (current.current !== session) return false;
     if (!session.heard && !session.failed) {
       session.failed = true;
-      toast(
-        session.buffer.hasSignal
-          ? "No clear speech detected. Try speaking closer to the microphone."
-          : "No microphone signal. Check mic access, disconnect Bluetooth audio and close other recording apps.",
-      );
+      // Some devices only honor audio settings when opening a new track.
+      // Change them on the user's next tap, never reopen the mic on a pause.
+      processing.current = !processing.current;
+      const level = session.buffer.hasSignal
+        ? `Peak input ${session.buffer.peakDbFS} dBFS.`
+        : "No microphone signal.";
+      toast("Couldn't detect speech. Tap Dictate to try another mic setting.", {
+        description: `${level} Next attempt with audio filters ${processing.current ? "on" : "off"}.`,
+        duration: 8000,
+      });
     }
     cancel();
     return !session.failed;
@@ -164,9 +179,7 @@ export function useVoiceCapture(
         context.audioWorklet.addModule("/dictation-processor.js"),
       ]);
       const microphone = navigator.mediaDevices
-        .getUserMedia({
-          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        })
+        .getUserMedia({ audio: microphoneSettings(processing.current) })
         .then((stream) => {
           if (current.current !== session) {
             stream.getTracks().forEach((track) => track.stop());
@@ -186,6 +199,8 @@ export function useVoiceCapture(
       const source = context.createMediaStreamSource(session.stream);
       const meter = context.createAnalyser();
       meter.fftSize = 256;
+      meter.minDecibels = -110;
+      meter.smoothingTimeConstant = 0.5;
       // Downmix multi-channel microphones before the worklet reads channel 0.
       const processor = new AudioWorkletNode(context, "dictation", {
         channelCount: 1,
@@ -208,16 +223,10 @@ export function useVoiceCapture(
           setPhase("listening");
         }
         enqueue(session, session.buffer.push(data));
-        if (!session.stopping && session.buffer.shouldRetryInput) {
-          // Try the same live track without voice processing once, only if
-          // every sample since startup was zero. Never cycle mic permission.
+        if (!session.stopping && processing.current && session.buffer.shouldRetryInput) {
+          // Try the same track once if input has stayed near zero since startup.
           const track = session.stream?.getAudioTracks()[0];
-          void track?.applyConstraints?.({
-            channelCount: 1,
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: false,
-          }).catch(() => {
+          void track?.applyConstraints?.(microphoneSettings(false)).catch(() => {
             // Unsupported changes leave the original track in use.
           });
         }

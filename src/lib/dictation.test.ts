@@ -18,7 +18,7 @@ test("a flat microphone prompts one recovery attempt without uploading silence",
   assert.equal(buffer.flush()?.length, 20);
 });
 
-test("quiet nonzero input is distinguished from a silent microphone", () => {
+test("steady quiet noise alone does not trigger transcription or recovery", () => {
   const buffer = new SpeechBuffer();
   const faint = Int16Array.from(quiet, (_, i) => Math.round(100 * Math.sin(i)));
   for (let i = 0; i < 300; i++) {
@@ -27,6 +27,63 @@ test("quiet nonzero input is distinguished from a silent microphone", () => {
   }
   assert.equal(buffer.flush(), undefined);
   assert.equal(buffer.hasSignal, true);
+});
+
+test("near-zero input gets a single recovery attempt even when a sample is nonzero", () => {
+  const buffer = new SpeechBuffer();
+  const tiny = new Int16Array(320).fill(1);
+  for (let i = 1; i <= 300; i++) {
+    assert.equal(buffer.push(tiny), undefined);
+    assert.equal(buffer.shouldRetryInput, i === 100);
+  }
+  assert.equal(buffer.peakDbFS, -90);
+  assert.equal(buffer.flush(), undefined);
+});
+
+test("quiet speech above the background survives a pause and is boosted for transcription", () => {
+  const buffer = new SpeechBuffer();
+  const tone = (peak: number) => Int16Array.from(quiet, (_, i) => Math.round(peak * Math.sin(i * Math.PI / 40)));
+  const background = tone(8);
+  for (let i = 0; i < 60; i++) buffer.push(background);
+  const syllable = [12, 32, 64, 128, 96, 48, 16, 8].map(tone);
+  for (const frame of syllable) buffer.push(frame);
+  const chunks: Int16Array[][] = [];
+  for (let i = 0; i < 150; i++) {
+    const phrase = buffer.push(background);
+    if (phrase) chunks.push(phrase);
+    assert.equal(buffer.shouldRetryInput, false);
+  }
+  assert.equal(chunks.length, 1);
+  assert.ok(chunks[0].includes(syllable[0]));
+  const wav = Buffer.from(encodeSpeech(chunks[0]), "base64");
+  const offset = 44 + chunks[0].indexOf(syllable[3]) * 640;
+  assert.equal(wav.readInt16LE(offset + 20 * 2), 4096);
+  assert.equal(wav.readInt16LE(offset + 60 * 2), -4096);
+  assert.equal(syllable[3][20], 128);
+  assert.equal(buffer.flush(), undefined);
+  for (const frame of syllable) buffer.push(frame);
+  assert.ok(buffer.flush()?.includes(syllable.at(-1)!));
+});
+
+test("softer words after speech starts keep a sentence in one request", () => {
+  const buffer = new SpeechBuffer();
+  const background = new Int16Array(320).fill(10);
+  const softer = new Int16Array(320).fill(22);
+  for (let i = 0; i < 50; i++) buffer.push(background);
+  for (let i = 0; i < 5; i++) buffer.push(new Int16Array(320).fill(42));
+  for (let i = 0; i < 80; i++) {
+    assert.equal(buffer.push(i % 2 ? softer : background), undefined);
+  }
+  assert.equal(buffer.flush()?.at(-1), softer);
+});
+
+test("room noise and isolated clicks do not qualify as quiet speech", () => {
+  const buffer = new SpeechBuffer();
+  for (let i = 0; i < 500; i++) {
+    const rms = i % 100 === 0 ? 125 : 10 + (i % 7);
+    assert.equal(buffer.push(new Int16Array(320).fill(rms)), undefined);
+  }
+  assert.equal(buffer.flush(), undefined);
 });
 
 test("pauses finish one phrase without closing capture or uploading silence", () => {

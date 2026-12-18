@@ -25,9 +25,12 @@ export function ListeningBar({
       const step = Math.max(1, Math.floor(data.length / BARS));
       const nodes = barsRef.current;
       for (let index = 0; index < BARS; index += 1) {
-        let sum = 0;
-        for (let offset = 0; offset < step; offset += 1) sum += data[index * step + offset] ?? 0;
-        const level = Math.max(0.12, sum / step / 255);
+        // Averaging across silent frequencies can hide a quiet voice.
+        let peak = 0;
+        for (let offset = 0; offset < step; offset += 1) {
+          peak = Math.max(peak, data[index * step + offset] ?? 0);
+        }
+        const level = Math.max(0.12, peak / 255);
         const bar = nodes[index];
         if (bar) bar.style.transform = `scaleY(${level})`;
       }
