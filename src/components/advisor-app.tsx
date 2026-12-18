@@ -47,6 +47,9 @@ import { memoryForPrompt, mergeMemory, EMPTY_MEMORY, type MemoryProfile } from "
 import { maskOnBoundary, maskProfanity } from "@/lib/profanity";
 import { readAloud, stopReading } from "@/lib/readAloud";
 import { trialLabel } from "@/lib/free-responses";
+import { createMemoryQueue, needsMemory } from "@/lib/advisor-memory-queue";
+import { capacityError } from "@/lib/advisor-capacity";
+import { useAdvisorCooldown } from "@/lib/use-advisor-cooldown";
 import { useTrialLimit } from "@/lib/use-trial-limit";
 import { useVoiceCapture } from "@/lib/voiceCapture";
 import {
@@ -363,6 +366,8 @@ export function AdvisorApp() {
   const [renameValue, setRenameValue] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [pending, setPending] = useState(false);
+  const cooldown = useAdvisorCooldown();
+  const chatDisabled = pending || cooldown.seconds > 0;
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [holdId, setHoldId] = useState<string | null>(null);
   const [holdPos, setHoldPos] = useState({ top: 12, right: 12 });
@@ -475,21 +480,33 @@ export function AdvisorApp() {
     return () => window.removeEventListener("pointerdown", close);
   }, [holdId]);
 
-  async function pullMemory(userText: string, assistantText: string) {
-    if (userText.trim().length < 24) return;
-    try {
-      const current = memoryForPrompt(useAdvisor.getState().memory).slice(0, 8000);
-      const result = await extract({
-        data: { memory: current, userText: userText.slice(0, 8000), assistantText },
-      });
-      if (result.ok && result.patch) {
-        const latest = useAdvisor.getState().memory;
-        useAdvisor.getState().setMemory(mergeMemory(latest, result.patch));
-      }
-    } catch {
-      /* Memory stays as the man last edited it. */
+  const [memoryQueue] = useState(() => createMemoryQueue(async (job, valid) => {
+    function currentAnswer() {
+      const messages = useAdvisor.getState().threads.find(row => row.id === job.threadId)?.messages;
+      const index = messages?.findIndex(row => row.id === job.messageId) ?? -1;
+      if (!messages || index < 0 || messages[index].content !== job.text) return;
+      const answer = messages[index + 1];
+      if (answer?.role === "assistant" && !answer.error) return answer.content;
     }
-  }
+    const reply = currentAnswer();
+    if (!reply) return;
+    const base = useAdvisor.getState().memory;
+    const result = await extract({
+      data: {
+        memory: memoryForPrompt(base).slice(0, 8000),
+        userText: job.text.slice(0, 8000),
+        assistantText: reply.slice(0, 1500),
+      },
+    });
+    if (!result.ok) return "retryAfterSeconds" in result ? result.retryAfterSeconds : undefined;
+    if (valid() && currentAnswer() && useAdvisor.getState().memory === base) {
+      useAdvisor.getState().setMemory(mergeMemory(base, result.patch));
+    }
+  }));
+  useEffect(() => () => memoryQueue.clear(), [memoryQueue]);
+  useEffect(() => {
+    memoryQueue.pause(pending, cooldown.until);
+  }, [pending, cooldown.until, memoryQueue]);
 
   async function runAdvisor(options: {
     text: string;
@@ -502,7 +519,7 @@ export function AdvisorApp() {
     const clean = maskProfanity(options.text).trim();
     const display = clean || (files.length ? "Read these files and tell me what to do next." : "");
     if (!composeModelText(display, files)) return;
-    if (checkingTrial.current || pending) return;
+    if (checkingTrial.current || chatDisabled) return;
     // Keep the draft intact at the paywall. The server always checks again
     // under a database lock before contacting the Gateway.
     if (!trial || trialError || trial.access === "transferred" || (trial.access === "trial" && trial.remaining === 0)) {
@@ -582,14 +599,16 @@ export function AdvisorApp() {
     const allowScripture =
       faithAsk || scriptureState.responsesSinceScripture >= scriptureState.nextScriptureInterval;
 
-    if (!revising) voice.dismissError();
-    setDraft("");
-    draftRef.current = "";
-    setAttachments([]);
+    if (!revising) {
+      voice.dismissError();
+      setDraft("");
+      draftRef.current = "";
+      setAttachments([]);
+      if (boxRef.current) boxRef.current.style.height = "auto";
+    }
     setEditing(null);
     setPending(true);
     setMenuOpen(false);
-    if (boxRef.current) boxRef.current.style.height = "auto";
     const token = ++requestRef.current;
 
     const requestId = crypto.randomUUID();
@@ -614,7 +633,6 @@ export function AdvisorApp() {
         ]);
       } catch (error) {
         const message = error instanceof Error ? error.message : "";
-        console.error("advisor request failed", message || error);
         if (message === "timeout" || /timeout/i.test(message)) {
           return { ok: false as const, error: "The advisor timed out after 90 seconds. Try again. (Timeout)" };
         }
@@ -624,6 +642,7 @@ export function AdvisorApp() {
         const status =
           message.match(/\b([45]\d{2})\b/) ??
           (typeof error === "object" && error && "status" in error ? String((error as { status?: number }).status ?? "") : "").match(/\b([45]\d{2})\b/);
+        if (status?.[1] === "429") return capacityError("gateway", 60);
         return {
           ok: false as const,
           error: `The advisor could not be reached. The server may be temporarily unreachable. (${status ? `Error ${status[1]}` : "Network"})`,
@@ -644,10 +663,12 @@ export function AdvisorApp() {
       }
       if (token !== requestRef.current) return;
       if (!result.ok) {
+        const limited = "retryAfterSeconds" in result && typeof result.retryAfterSeconds === "number" ? result.retryAfterSeconds : 0;
+        if (limited) cooldown.start(limited);
         if ("reason" in result && result.reason === "limit") setPaywallOpen(true);
         if (revising) {
           if (editing) setEditing(editing);
-          toast(result.error);
+          if (!limited) toast(result.error);
           return;
         }
         ensureUserMessage(threadId, stored);
@@ -674,7 +695,9 @@ export function AdvisorApp() {
         /* The reply is already on screen. */
       }
       useAdvisor.getState().noteScripture(allowScripture);
-      void pullMemory(display.slice(0, 8000), result.text);
+      if (needsMemory(display, thread.messages[index], thread.messages[index + 1])) {
+        memoryQueue.add({ threadId, messageId: stored.id, text: display });
+      }
     } catch {
       if (token !== requestRef.current) return;
       if (revising) {
@@ -697,7 +720,7 @@ export function AdvisorApp() {
   }
 
   async function sendDraft(length: LengthMode = "auto") {
-    if (pending) return;
+    if (chatDisabled) return;
     if (voice.active() && !(await voice.stop())) return;
     const text = draftRef.current.trim();
     void runAdvisor({
@@ -709,7 +732,7 @@ export function AdvisorApp() {
   }
 
   function rerun(message: ChatMessage, length: LengthMode) {
-    if (!active || pending || voice.active()) return;
+    if (!active || chatDisabled || voice.active()) return;
     const index = active.messages.findIndex((item) => item.id === message.id);
     const prior = [...active.messages.slice(0, index)].reverse().find((item) => item.role === "user");
     if (!prior) return;
@@ -798,7 +821,7 @@ export function AdvisorApp() {
   }
 
   function saveEdit() {
-    if (!editing || pending) return;
+    if (!editing || chatDisabled) return;
     void (async () => {
       if (voice.active() && !(await voice.stop())) return;
       void runAdvisor({
@@ -1079,7 +1102,8 @@ export function AdvisorApp() {
                                 <button
                                   type="button"
                                   aria-label="Save and send"
-                                  className="send-btn flex h-11 items-center gap-2 rounded-full px-4"
+                                  disabled={chatDisabled}
+                                  className="send-btn flex h-11 items-center gap-2 rounded-full px-4 disabled:opacity-40"
                                   onClick={saveEdit}
                                 >
                                   <ArrowUp className="size-5" />
@@ -1126,7 +1150,7 @@ export function AdvisorApp() {
                           {active.messages[active.messages.indexOf(message) + 1]?.error && (
                             <button
                               type="button"
-                              disabled={pending}
+                              disabled={chatDisabled}
                               className="flex items-center gap-1 px-2 text-xs text-gold disabled:opacity-40"
                               onClick={() => {
                                 void runAdvisor({
@@ -1165,13 +1189,13 @@ export function AdvisorApp() {
                             {speakingId === message.id ? <Square className="size-4" /> : <Volume2 className="size-4" />}
                           </TextAction>
                         )}
-                        <TextAction label="Shorter" disabled={pending} onClick={() => rerun(message, "shorter")}>
+                        <TextAction label="Shorter" disabled={chatDisabled} onClick={() => rerun(message, "shorter")}>
                           <ActionGlyph kind="down" />
                         </TextAction>
-                        <TextAction label="Longer" disabled={pending} onClick={() => rerun(message, "longer")}>
+                        <TextAction label="Longer" disabled={chatDisabled} onClick={() => rerun(message, "longer")}>
                           <ActionGlyph kind="up" />
                         </TextAction>
-                        <TextAction label="Try again" disabled={pending} onClick={() => rerun(message, "auto")}>
+                        <TextAction label="Try again" disabled={chatDisabled} onClick={() => rerun(message, "auto")}>
                           <ActionGlyph kind="retry" />
                         </TextAction>
                         {!message.error && (
@@ -1225,6 +1249,14 @@ export function AdvisorApp() {
         </div>
 
         <div className="composer-dock shrink-0 px-3 pt-2 pb-4">
+          {cooldown.seconds > 0 && (
+            <p role="status" className="pb-2 text-center text-sm text-gold">
+              Advisor at capacity. Try again in{" "}
+              <span role="timer" aria-live="off" className="tabular-nums">
+                {cooldown.seconds} {cooldown.seconds === 1 ? "second" : "seconds"}.
+              </span>
+            </p>
+          )}
           {!unlimited && (
             <p className="free-preview pb-2 text-center tabular-nums">
               {trial?.access === "transferred" ? (
@@ -1356,7 +1388,7 @@ export function AdvisorApp() {
               <button
                 type="button"
                 aria-label="Send"
-                disabled={pending || voice.starting || voice.transcribing || (!voice.listening && !draft.trim() && attachments.length === 0)}
+                disabled={chatDisabled || voice.starting || voice.transcribing || (!voice.listening && !draft.trim() && attachments.length === 0)}
                 className="send-btn mb-0.5 flex size-11 items-center justify-center rounded-full disabled:opacity-40"
                 onClick={() => sendDraft()}
               >
@@ -1429,7 +1461,10 @@ export function AdvisorApp() {
           onClose={() => setPaywallOpen(false)}
         />
       )}
-      {memoryOpen && <MemoryVault memory={memory} onClose={() => setMemoryOpen(false)} />}
+      {memoryOpen && <MemoryVault memory={memory} onSave={(value) => {
+        memoryQueue.clear();
+        useAdvisor.getState().setMemory(value);
+      }} onClose={() => setMemoryOpen(false)} />}
       {renameOpen && active && (
         <Modal title="Rename chat" onClose={() => setRenameOpen(false)}>
           <input
@@ -1639,7 +1674,7 @@ function Paywall({
   );
 }
 
-function MemoryVault({ memory, onClose }: { memory: MemoryProfile; onClose: () => void }) {
+function MemoryVault({ memory, onSave, onClose }: { memory: MemoryProfile; onSave: (value: MemoryProfile) => void; onClose: () => void }) {
   const [draft, setDraft] = useState(memory);
   const [confirmClear, setConfirmClear] = useState(false);
 
@@ -1754,7 +1789,7 @@ function MemoryVault({ memory, onClose }: { memory: MemoryProfile; onClose: () =
             className="text-sm text-gold"
             onClick={() => {
               setDraft(EMPTY_MEMORY);
-              useAdvisor.getState().setMemory(EMPTY_MEMORY);
+              onSave(EMPTY_MEMORY);
               setConfirmClear(false);
               toast("Saved facts cleared.");
             }}
@@ -1778,7 +1813,7 @@ function MemoryVault({ memory, onClose }: { memory: MemoryProfile; onClose: () =
                 ...draft,
                 women: draft.women.filter((woman) => woman.name.trim()),
               };
-              useAdvisor.getState().setMemory(cleaned);
+              onSave(cleaned);
               toast("Memory vault saved.");
               onClose();
             }}

@@ -4,9 +4,8 @@ import { advisorMiddleware } from "@/lib/auth/middleware";
 import { advisorSystem, withAdvisorSystem } from "@/lib/advisor-prompt";
 import { maskProfanity } from "@/lib/profanity";
 import type { MemoryProfile } from "@/lib/memory";
-
-const PREVIEW_CAP = 40;
-const hits: number[] = [];
+import type { ChatContent } from "./advisor-chat.server";
+import { advisorCapacity } from "./advisor-capacity";
 
 const LENGTH = {
   auto: "",
@@ -49,17 +48,8 @@ const transcribeSchema = z.object({
   audioBase64: z.string().max(1_710_000).startsWith("UklGR").base64(),
 });
 
-type ChatContent =
-  | string
-  | Array<
-      | { type: "text"; text: string }
-      | { type: "image_url"; image_url: { url: string } }
-    >;
-
 const POISON =
   /the advisor (couldn't answer|could not be reached|timed out|is offline|is at capacity|is catching his breath|came back empty)|server is temporarily unreachable|that message (could not be sent|was too large)|error \d{3}|\(timeout\)|\(network\)|\(server\)|\(offline\)/i;
-
-const MODEL_OUTPUT_CAP = 8192;
 
 if (typeof window === "undefined" && !(globalThis as { __secretsGuard?: boolean }).__secretsGuard) {
   (globalThis as { __secretsGuard?: boolean }).__secretsGuard = true;
@@ -69,15 +59,6 @@ if (typeof window === "undefined" && !(globalThis as { __secretsGuard?: boolean 
   process.on("uncaughtException", (error) => {
     console.error("advisor uncaught exception", error);
   });
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function clampTokens(value: number): number {
-  if (!Number.isFinite(value)) return 1024;
-  return Math.max(256, Math.min(MODEL_OUTPUT_CAP, Math.floor(value)));
 }
 
 export function packAdvisorMessages(
@@ -125,14 +106,6 @@ export function packAdvisorMessages(
   return alternating;
 }
 
-function allowCall(): boolean {
-  const now = Date.now();
-  while (hits.length && now - hits[0] > 60_000) hits.shift();
-  if (hits.length >= PREVIEW_CAP) return false;
-  hits.push(now);
-  return true;
-}
-
 function imageUrlOk(value: string | undefined): string | undefined {
   if (!value) return undefined;
   const compact = value.replace(/\s+/g, "");
@@ -147,135 +120,6 @@ function bytesToBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
   return btoa(binary);
-}
-
-function closeMarkdown(text: string): string {
-  const marks = text.match(/\*\*/g)?.length ?? 0;
-  return marks % 2 === 1 ? `${text}**` : text;
-}
-
-function joinContinuation(base: string, next: string): string {
-  const extra = next.trim();
-  if (!extra) return base;
-  const max = Math.min(base.length, extra.length, 180);
-  for (let size = max; size >= 16; size -= 1) {
-    if (base.slice(-size) === extra.slice(0, size)) return base + extra.slice(size);
-  }
-  const needsSpace = base.length > 0 && !/[\s\n]$/.test(base) && !/^[\s.,;:)]/.test(extra);
-  return `${base}${needsSpace ? " " : ""}${extra}`;
-}
-
-function httpFailure(status: number): string {
-  if (status === 429) return "The advisor is at capacity. Wait a moment and try again.";
-  if (status === 408 || status === 504) return "The advisor timed out after 90 seconds. Try again.";
-  if (status >= 500) return "The advisor's server is temporarily unreachable. Try again.";
-  return "The advisor couldn't answer just now. Try again.";
-}
-
-async function complete(
-  messages: { role: string; content: ChatContent }[],
-  maxTokens: number,
-  allowRetry = true,
-  signal = AbortSignal.timeout(90_000),
-): Promise<
-  | { ok: false; error: string }
-  | { ok: true; text: string; truncated: boolean }
-> {
-  signal.throwIfAborted();
-  const apiKey = process.env.AI_GATEWAY_API_KEY?.trim();
-  if (!apiKey) return { ok: false, error: "The advisor is offline in this preview. (Offline)" };
-  const model = process.env.AI_CHAT_MODEL?.trim();
-  if (!model) return { ok: false, error: "The advisor is offline. AI_CHAT_MODEL is not configured." };
-  if (!allowCall()) {
-    return { ok: false, error: "The advisor is catching his breath. Try again in a minute. (Error 429)" };
-  }
-  const tokens = clampTokens(maxTokens);
-  let res: Response;
-  try {
-    res = await fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0.6,
-        max_tokens: tokens,
-        messages,
-      }),
-      signal,
-    });
-  } catch (error) {
-    if (signal.aborted) return { ok: false, error: "The advisor timed out. Try again. (Timeout)" };
-    const name = error instanceof Error ? error.name : "";
-    console.error("advisor chat failed", name || "network", error);
-    if (allowRetry) {
-      await delay(1500);
-      return complete(messages, tokens, false, signal);
-    }
-    if (name === "TimeoutError" || name === "AbortError") {
-      return { ok: false, error: "The advisor timed out after 90 seconds. Try again. (Timeout)" };
-    }
-    return {
-      ok: false,
-      error: "The advisor could not be reached. The server may be temporarily unreachable. (Network)",
-    };
-  }
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    console.error("advisor chat failed", res.status, detail.slice(0, 800));
-    if (allowRetry && (res.status === 502 || res.status === 503 || res.status === 504)) {
-      await delay(1500);
-      return complete(messages, tokens, false, signal);
-    }
-    if (
-      allowRetry &&
-      res.status === 400 &&
-      /max_tokens|max_completion_tokens|maximum context|too many tokens/i.test(detail) &&
-      tokens > 2048
-    ) {
-      return complete(messages, 2048, false, signal);
-    }
-    return { ok: false, error: `${httpFailure(res.status)} (Error ${res.status})` };
-  }
-  try {
-    const body = (await res.json()) as {
-      choices?: { finish_reason?: string; message?: { content?: string } }[];
-    };
-    const choice = body.choices?.[0];
-    const text = choice?.message?.content?.trim() ?? "";
-    if (!text) return { ok: false, error: "The advisor came back empty. Try again. (Error 502)" };
-    return { ok: true, text, truncated: choice?.finish_reason === "length" };
-  } catch (error) {
-    console.error("advisor chat failed", "bad json", error);
-    return {
-      ok: false,
-      error: "The advisor could not be reached. The server may be temporarily unreachable. (Error 502)",
-    };
-  }
-}
-
-async function completeFully(messages: { role: string; content: ChatContent }[], maxTokens: number, signal: AbortSignal) {
-  let result = await complete(messages, maxTokens, true, signal);
-  if (!result.ok) return result;
-  let text = result.text;
-  const thread = messages.filter((message, index) => message.role !== "system" || index === 0);
-  let rounds = 0;
-  while (result.truncated && rounds < 2) {
-    rounds += 1;
-    thread.push({ role: "assistant", content: text });
-    thread.push({
-      role: "user",
-      content:
-        "Continue from the exact cutoff. Do not repeat what you already wrote and do not restart the list at 1. Finish every remaining numbered point and end on a complete sentence.",
-    });
-    const follow = await complete(thread, maxTokens, true, signal);
-    if (!follow.ok) break;
-    text = joinContinuation(text, follow.text);
-    result = follow;
-  }
-  return { ok: true as const, text: maskProfanity(closeMarkdown(text)) };
 }
 
 export const askAdvisor = createServerFn({ method: "POST" })
@@ -340,7 +184,8 @@ export const askAdvisor = createServerFn({ method: "POST" })
           ];
         }
       }
-      const maxTokens = clampTokens(data.lengthModifier === "longer" ? 8192 : 4096);
+      const maxTokens = data.lengthModifier === "longer" ? 8192 : 4096;
+      const { completeFully } = await import("./advisor-chat.server");
       const { withTrial } = await import("./limited-reply.server");
       return await withTrial(context.userId, data.requestId, async (signal) => {
         let result = await completeFully(withSystem(history), maxTokens, signal);
@@ -353,7 +198,7 @@ export const askAdvisor = createServerFn({ method: "POST" })
             signal,
           );
         }
-        const retryable = !result.ok && images.length > 0 && !/capacity|breath|offline/i.test(result.error);
+        const retryable = !result.ok && !("reason" in result) && images.length > 0 && !/offline/i.test(result.error);
         if (retryable) {
           result = await completeFully(
             withSystem(
@@ -423,26 +268,27 @@ export const extractMemory = createServerFn({ method: "POST" })
   })
   .handler(async ({ data }) => {
     try {
+      const { complete } = await import("./advisor-chat.server");
       const result = await complete(
-      [
-        {
-          role: "system",
-          content:
-            'You maintain a private factual profile for a men\'s dating advisor. Extract ONLY facts the man himself stated. Never invent. Never store advice. Return JSON only with this shape: {"name":"","age":"","location":"","faith":"","career":"","pets":"","notes":"","women":[{"name":"","details":""}]}. notes is a cumulative factual summary under 400 characters, merging the prior notes with new facts. women includes only women he actually discussed; details is one factual line (how they met, status, what he reported). Use empty strings for unknowns. No profanity.',
-        },
-        {
-          role: "user",
-          content: `Current profile:\n${data.memory}\n\nLatest user message:\n${maskProfanity(data.userText)}\n\nAdvisor reply (context only, do not treat it as his biography):\n${maskProfanity(data.assistantText).slice(0, 1500)}`,
-        },
-      ],
-      420,
-    );
-    if (!result.ok) return { ok: false as const };
-    const patch = parsePatch(result.text);
-    if (!patch) return { ok: false as const };
-    return { ok: true as const, patch };
-    } catch (error) {
-      console.error("advisor memory failed", error);
+        [
+          {
+            role: "system",
+            content:
+              'You maintain a private factual profile for a men\'s dating advisor. Extract ONLY facts the man himself stated. Never invent. Never store advice. Return JSON only with this shape: {"name":"","age":"","location":"","faith":"","career":"","pets":"","notes":"","women":[{"name":"","details":""}]}. notes is a cumulative factual summary under 400 characters, merging the prior notes with new facts. women includes only women he actually discussed; details is one factual line (how they met, status, what he reported). Use empty strings for unknowns. No profanity.',
+          },
+          {
+            role: "user",
+            content: `Current profile:\n${data.memory}\n\nLatest user message:\n${maskProfanity(data.userText)}\n\nAdvisor reply (context only, do not treat it as his biography):\n${maskProfanity(data.assistantText).slice(0, 1500)}`,
+          },
+        ],
+        420, "memory", AbortSignal.timeout(30_000),
+      );
+      if (!result.ok) return "reason" in result ? result : { ok: false as const };
+      const patch = parsePatch(result.text);
+      if (!patch) return { ok: false as const };
+      return { ok: true as const, patch };
+    } catch {
+      console.error("advisor memory failed");
       return { ok: false as const };
     }
   });
@@ -460,7 +306,7 @@ export const speakReply = createServerFn({ method: "POST" })
       if (!apiKey) return { ok: false as const, error: "Voice is offline in this preview." };
       const model = process.env.AI_TTS_MODEL?.trim();
       if (!model) return { ok: false as const, error: "AI_TTS_MODEL is not configured." };
-      if (!allowCall()) return { ok: false as const, error: "Voice is busy. Try again in a minute." };
+      if (advisorCapacity.check("speech", model)) return { ok: false as const, error: "Voice is busy. Try again in a minute." };
       const text = maskProfanity(data.text).slice(0, 1400);
       const res = await fetch("https://ai-gateway.vercel.sh/v4/ai/speech-model", {
         method: "POST",
@@ -477,6 +323,7 @@ export const speakReply = createServerFn({ method: "POST" })
       });
 
       if (!res.ok) {
+        if (res.status === 429) advisorCapacity.throttle("speech", model, res.headers);
         const body = await res.json().catch(() => null);
         // Provider messages can echo private text. Only log diagnostic identifiers.
         console.error("advisor tts failed", {
@@ -515,7 +362,7 @@ export const transcribeAudio = createServerFn({ method: "POST" })
     const apiKey = process.env.AI_GATEWAY_API_KEY?.trim();
     const model = process.env.AI_STT_MODEL?.trim();
     if (!apiKey || !model) return { ok: false as const, error: "Dictation is not configured." };
-    if (!allowCall()) return { ok: false as const, error: "Transcription is busy. Check your draft." };
+    if (advisorCapacity.check("transcription", model)) return { ok: false as const, error: "Transcription is busy. Check your draft." };
     const started = Date.now();
     // Only timing and outcome. Never log the recording, transcript or response body.
     const timing = () => ({
@@ -536,6 +383,7 @@ export const transcribeAudio = createServerFn({ method: "POST" })
         signal: AbortSignal.timeout(30_000),
       });
       if (!response.ok) {
+        if (response.status === 429) advisorCapacity.throttle("transcription", model, response.headers);
         console.error("advisor transcription failed", response.status, response.headers.get("x-vercel-id"), timing());
         return { ok: false as const, error: "Transcription failed. Check your draft before sending." };
       }

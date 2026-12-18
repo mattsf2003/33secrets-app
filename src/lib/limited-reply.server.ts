@@ -2,8 +2,9 @@ import { getRequest } from "@tanstack/react-start/server";
 import { getSql, withTransaction } from "./db";
 import { currentIdentity } from "./guest.server";
 import { finishReply, reserveReply } from "./trial.server";
+import type { RateLimit } from "./advisor-capacity";
 
-type Reply = { ok: true; text: string } | { ok: false; error: string };
+type Reply = RateLimit | { ok: true; text: string } | { ok: false; error: string };
 
 const errors = {
   session: "Your trial session changed. Enable cookies and try again.",

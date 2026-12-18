@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
+import { createCapacityGuard } from "../src/lib/advisor-capacity.ts";
 import {
   claimGuest,
   createGuest,
@@ -151,4 +152,27 @@ test("server-side lifetime allowance", async (t) => {
       });
     },
   );
+  await t.test("a shared 429 releases both guests' reservations and recovery charges only the retry", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    const guard = createCapacityGuard();
+    const guests = [{ guestHash: "first" }, { guestHash: "second" }];
+    for (const guest of guests) await createGuest(sql, guest.guestHash);
+    const attempts = await Promise.all(guests.map(guest => reserve(guest)));
+    const failures = [
+      guard.throttle("chat", "test", new Headers({ "Retry-After": "12" }), 0),
+      guard.check("chat", "test", 1000),
+    ];
+    for (const [i, attempt] of attempts.entries()) {
+      assert.equal(failures[i].reason, "rate-limit");
+      await finishReply(sql, attempt.reservation, failures[i].ok);
+      const status = await trialStatus(sql, guests[i]);
+      assert.equal(status.pending, 0);
+      assert.equal(status.remaining, status.freeResponseCap);
+    }
+    assert.equal(guard.check("chat", "test", 12000), undefined);
+    const retry = await reserve(guests[0]);
+    await finishReply(sql, retry.reservation, true);
+    assert.equal((await trialStatus(sql, guests[0])).used, 1);
+    assert.equal((await trialStatus(sql, guests[1])).used, 0);
+  });
 });
