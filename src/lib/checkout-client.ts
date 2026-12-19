@@ -1,6 +1,4 @@
 import { protectedFetch } from "@/lib/auth/session-refresh";
-export const checkoutKey = import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY?.trim();
-export const checkoutEnabled = checkoutKey?.startsWith("pk_test_");
 
 export async function checkoutRequest(body: unknown, signal?: AbortSignal) {
   const response = await protectedFetch("/api/billing/checkout", {

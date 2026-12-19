@@ -1,25 +1,21 @@
 import Stripe from "stripe";
 import { planCodes, type PlanCode, type Pricing } from "./pricing.ts";
 import type { Query, PriceRef, Snapshot } from "./pricing.server";
+import { productId, type StripeMode } from "./stripe-config.server.ts";
 
-export const productId = "33secrets_unlimited";
+export { productId };
 const interval = { monthly: "month", annual: "year" } as const;
-type SandboxTarget = "development" | "staging";
+type SandboxTarget = "development" | "staging" | "production-sandbox";
 
 function sandboxTarget(): SandboxTarget {
+  // Lookup-key namespace only. Never selects or authorizes Stripe mode.
+  if (process.env.VERCEL_ENV === "production") return "production-sandbox";
   return process.env.VERCEL_ENV === "preview" ? "staging" : "development";
 }
 
 function pricePrefix(target: SandboxTarget | "production", code: PlanCode) {
   const scope = target === "production" ? productId : `${productId}_${target}`;
   return `${scope}_${code}_v`;
-}
-
-export function sandboxClient() {
-  const key = process.env.STRIPE_SECRET_KEY?.trim();
-  if (!key?.startsWith("sk_test_"))
-    throw new Error("Stripe sandbox key required");
-  return new Stripe(key, { timeout: 10000, maxNetworkRetries: 1 });
 }
 
 export async function ensureProduct(
@@ -84,11 +80,11 @@ export async function preparePrices(
   stripe: Stripe,
   current: Snapshot | null,
   next: Pricing,
-  target: SandboxTarget | "production" = sandboxTarget(),
+  mode: StripeMode,
+  sandboxScope: SandboxTarget = sandboxTarget(),
 ) {
-  // Only the explicit setup command can select live mode. Preview and local
-  // admins can retire their old prices independently in the same sandbox.
-  const live = target === "production";
+  const live = mode === "live";
+  const target = live ? "production" : sandboxScope;
   for (const code of planCodes) {
     const old = current?.prices[code];
     if (old && (old.live !== live || old.product !== productId))

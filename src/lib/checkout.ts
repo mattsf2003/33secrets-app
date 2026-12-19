@@ -23,4 +23,5 @@ export type CheckoutState = {
   paid: boolean;
   membership?: "pending" | "active" | "inactive";
   clientSecret?: string;
+  publishableKey?: string;
 };

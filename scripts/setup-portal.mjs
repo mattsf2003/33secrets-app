@@ -1,11 +1,17 @@
 import { projectRoot } from "./with-app-env.mjs";
 import { loadServerEnv } from "./server-env.mjs";
-import { sandboxClient } from "../src/lib/stripe-pricing.server.ts";
+import {
+  requireRuntimeMode,
+  stripeClient,
+  stripeCredentials,
+} from "../src/lib/stripe-config.server.ts";
 import { portalConfiguration } from "../src/lib/stripe-portal.server.ts";
 
 loadServerEnv("development", projectRoot());
 try {
-  await portalConfiguration(sandboxClient(), true);
+  const { key, mode } = stripeCredentials();
+  requireRuntimeMode(mode);
+  await portalConfiguration(stripeClient(key), true);
   console.log(
     "33 Secrets sandbox portal ready. Invoices, payment methods and end-of-period cancellation enabled.",
   );

@@ -10,11 +10,8 @@ import {
   publishPricing,
   StalePricing,
 } from "@/lib/pricing.server";
-import {
-  preparePrices,
-  retirePrices,
-  sandboxClient,
-} from "@/lib/stripe-pricing.server";
+import { preparePrices, retirePrices } from "@/lib/stripe-pricing.server";
+import { requireBillingConfig, stripeClient } from "@/lib/stripe-config.server";
 
 function handle({ request }: { request: Request }) {
   return adminRequest(request, "pricing:manage", async (sql, actor) => {
@@ -23,6 +20,12 @@ function handle({ request }: { request: Request }) {
         { error: "Pricing hasn’t been set up for this database." },
         503,
       );
+    let config;
+    try {
+      config = await requireBillingConfig(sql);
+    } catch {
+      return adminReply({ error: "Billing is temporarily unavailable." }, 503);
+    }
     if (request.method === "GET") {
       const data = await adminPricing(sql);
       return data ? adminReply(data) : unavailable();
@@ -60,8 +63,8 @@ function handle({ request }: { request: Request }) {
     }
     let stripe, prices;
     try {
-      stripe = sandboxClient();
-      prices = await preparePrices(stripe, current, next);
+      stripe = stripeClient(config.key);
+      prices = await preparePrices(stripe, current, next, config.mode);
     } catch {
       return adminReply(
         {

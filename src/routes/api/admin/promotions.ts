@@ -9,11 +9,17 @@ import {
   stopPromotion,
   syncPromotion,
 } from "@/lib/promotions.server";
-import { sandboxClient } from "@/lib/stripe-pricing.server";
+import { requireBillingConfig, stripeClient } from "@/lib/stripe-config.server";
 import { syncStripePromotion } from "@/lib/stripe-promotions.server";
 
 function handle({ request }: { request: Request }) {
   return adminRequest(request, "promotions:manage", async (sql, actor) => {
+    let config;
+    try {
+      config = await requireBillingConfig(sql);
+    } catch {
+      return adminReply({ error: "Billing is temporarily unavailable." }, 503);
+    }
     try {
       if (request.method === "POST") {
         const parsed = promotionRequest.safeParse(
@@ -36,7 +42,7 @@ function handle({ request }: { request: Request }) {
         try {
           await withTransaction((tx) =>
             syncPromotion(tx, id, actor.id, (p) =>
-              syncStripePromotion(sandboxClient(), p),
+              syncStripePromotion(stripeClient(config.key), p),
             ),
           );
         } catch (error) {

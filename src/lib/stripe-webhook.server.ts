@@ -1,4 +1,10 @@
-import type Stripe from "stripe";
+import Stripe from "stripe";
+import {
+  checkStripeCatalog,
+  matchesStripeMode,
+  requireRuntimeMode,
+  type StripeMode,
+} from "./stripe-config.server.ts";
 import type { Query } from "./pricing.server.ts";
 import { productId } from "./stripe-pricing.server.ts";
 
@@ -340,29 +346,34 @@ async function processEvent(db: Database, stripe: Stripe, event: Stripe.Event) {
 
 export async function handleWebhook(
   request: Request,
-  stripe: Stripe,
-  secret: string,
-  database: () => Promise<Database>,
+  config: { mode: StripeMode; webhookSecret: string },
+  connect: () => Promise<Database & { stripe: Stripe }>,
 ) {
   const signature = request.headers.get("stripe-signature");
   if (!signature) return new Response(null, { status: 400 });
   let event: Stripe.Event;
   try {
-    event = stripe.webhooks.constructEvent(
+    event = Stripe.webhooks.constructEvent(
       Buffer.from(await request.arrayBuffer()),
       signature,
-      secret,
+      config.webhookSecret,
     );
     if (
-      event.livemode !== false ||
+      !matchesStripeMode(config.mode, event.livemode) ||
       !event.id?.startsWith("evt_") ||
-      !event.data?.object
+      !event.data?.object ||
+      ("livemode" in event.data.object &&
+        !matchesStripeMode(config.mode, event.data.object.livemode))
     )
       return new Response(null, { status: 400 });
   } catch {
     return new Response(null, { status: 400 });
   }
-  if (supported.has(event.type))
-    await processEvent(await database(), stripe, event);
+  requireRuntimeMode(config.mode);
+  if (supported.has(event.type)) {
+    const db = await connect();
+    await checkStripeCatalog(db.sql, config.mode);
+    await processEvent(db, db.stripe, event);
+  }
   return new Response(null, { status: 200 });
 }

@@ -1,3 +1,4 @@
+import { requireBillingConfig } from "@/lib/stripe-config.server";
 import { createFileRoute } from "@tanstack/react-router";
 import { requireBillingCustomer } from "@/lib/billing.server";
 import {
@@ -34,7 +35,9 @@ async function handle({ request }: { request: Request }) {
       return reply({ error: "Unexpected billing parameters." }, 400);
     if (request.method === "GET") {
       const user = await requireVerifiedEmail();
-      return reply(await billingSummary(await getSql(), user.id));
+      const sql = await getSql();
+      await requireBillingConfig(sql);
+      return reply(await billingSummary(sql, user.id));
     }
     const { stripe, customerId } = await requireBillingCustomer("portal");
     return reply({

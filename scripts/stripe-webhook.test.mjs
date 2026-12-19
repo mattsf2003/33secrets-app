@@ -7,6 +7,7 @@ import { handleWebhook } from "../src/lib/stripe-webhook.server.ts";
 import { trialStatus } from "../src/lib/trial.server.ts";
 
 const secret = "whsec_unit_test";
+const config = { mode: "sandbox", webhookSecret: secret };
 const webhooks = new Stripe("sk_test_unit").webhooks;
 const now = Math.floor(Date.now() / 1000);
 function event(type, object, name) {
@@ -47,9 +48,7 @@ const invoiceEvent = (name, type = "invoice.paid") =>
 
 test("signatures cover the raw payload, timestamp and sandbox boundary", async () => {
   const send = (req) =>
-    handleWebhook(req, { webhooks }, secret, () =>
-      assert.fail("unexpected database call"),
-    );
+    handleWebhook(req, config, () => assert.fail("unexpected database call"));
   const body = invoiceEvent("first");
   const valid = request(body);
   const modified = new Request(valid.url, {
@@ -62,11 +61,63 @@ test("signatures cover the raw payload, timestamp and sandbox boundary", async (
     modified,
     request(body, now - 400),
     request({ ...body, livemode: true }),
+    request({
+      ...body,
+      data: { object: { ...body.data.object, livemode: true } },
+    }),
   ])
     assert.equal((await send(req)).status, 400);
   assert.equal(
     (await send(request({ ...body, type: "customer.updated" }))).status,
     200,
+  );
+});
+
+test("signed events cannot cross modes, bypass endpoint secrets or activate live processing", async () => {
+  const connect = () =>
+    assert.fail("invalid events must not open a database or Stripe client");
+  const testEvent = invoiceEvent("mode");
+  const live = { ...config, mode: "live" };
+  assert.equal(
+    (await handleWebhook(request(testEvent), live, connect)).status,
+    400,
+  );
+  assert.equal(
+    (
+      await handleWebhook(
+        request(testEvent),
+        { ...config, webhookSecret: "whsec_different" },
+        connect,
+      )
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await handleWebhook(
+        request({ ...testEvent, livemode: undefined }),
+        config,
+        connect,
+      )
+    ).status,
+    400,
+  );
+  await assert.rejects(
+    handleWebhook(request({ ...testEvent, livemode: true }), live, connect),
+    /not enabled/,
+  );
+});
+
+test("a valid sandbox signature cannot write to a mismatched catalog", async () => {
+  const query = async (text) => {
+    assert.match(text, /FROM subscription_prices/);
+    return [{ matches: false }];
+  };
+  await assert.rejects(
+    handleWebhook(request(invoiceEvent("mismatch")), config, async () => ({
+      sql: { query },
+    })),
+    /catalog mismatch/,
   );
 });
 
@@ -192,8 +243,12 @@ test("sandbox billing synchronization", async (t) => {
   };
   const send = async (body) =>
     assert.equal(
-      (await handleWebhook(request(body), stripe, secret, async () => db))
-        .status,
+      (
+        await handleWebhook(request(body), config, async () => ({
+          ...db,
+          stripe,
+        }))
+      ).status,
       200,
     );
   const usage = (userId = "buyer") => trialStatus(sql, { userId });

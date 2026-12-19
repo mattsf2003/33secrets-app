@@ -7,7 +7,7 @@ import {
   type Quote,
 } from "@/lib/promotions";
 import { displayedTerms } from "@/lib/checkout";
-import { checkoutEnabled, checkoutRequest } from "@/lib/checkout-client";
+import { checkoutRequest } from "@/lib/checkout-client";
 import { cn } from "@/lib/cn";
 import {
   annualDetails,
@@ -398,7 +398,7 @@ export function MembershipPlans({
           )}
           <button
             type="button"
-            disabled={!checkoutEnabled || busy || starting}
+            disabled={busy || starting}
             className="mt-2 h-12 w-full rounded-xl bg-[#E8C66A] font-sans text-base font-bold text-black disabled:opacity-60"
             onClick={begin}
           >
@@ -416,9 +416,7 @@ export function MembershipPlans({
             </p>
           )}
           <p className="mt-3 text-center text-xs text-muted">
-            {checkoutEnabled
-              ? "Stripe sandbox · Test payments only"
-              : "Checkout is unavailable right now."}
+            Stripe sandbox · Test payments only
           </p>
         </>
       )}

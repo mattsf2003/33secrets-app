@@ -6,7 +6,7 @@ import {
 } from "@/lib/auth/verify.server";
 import { CrossSiteRequestError } from "@/lib/auth/isolation.server";
 import { getSql } from "@/lib/db";
-import { sandboxClient } from "@/lib/stripe-pricing.server";
+import { requireBillingConfig, stripeClient } from "@/lib/stripe-config.server";
 import { resolveBillingCustomer } from "@/lib/stripe-customers.server";
 import {
   checkAccount,
@@ -38,10 +38,18 @@ async function handle({ request }: { request: Request }) {
     if (!parsed.success)
       return reply({ error: "Invalid checkout request." }, 400);
     const sql = await getSql();
-    const stripe = sandboxClient();
+    const config = await requireBillingConfig(sql);
+    const stripe = stripeClient(config.key);
     const data = parsed.data;
-    if (data.action === "status")
-      return reply(await checkoutStatus(sql, stripe, user.id, data.sessionId));
+    if (data.action === "status") {
+      const state = await checkoutStatus(sql, stripe, user.id, data.sessionId);
+      // Use the same server-validated pair, even after a deployment change.
+      return reply(
+        state.status === "open"
+          ? { ...state, publishableKey: config.publishableKey }
+          : state,
+      );
+    }
     await checkAccount(sql, user.id);
     // A forged selection or stale paywall must not create a Stripe customer.
     await checkoutOffer(sql, data);

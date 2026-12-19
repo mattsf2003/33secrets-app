@@ -6,7 +6,7 @@ import {
 import { requireVerifiedEmail } from "./auth/verify.server";
 import { getSql } from "./db";
 import { resolveBillingCustomer } from "./stripe-customers.server";
-import { sandboxClient } from "./stripe-pricing.server";
+import { requireBillingConfig, stripeClient } from "./stripe-config.server";
 
 // Only the server chooses the operation. Checkout and portal handlers should
 // use the returned IDs internally, never accept them from the browser.
@@ -29,12 +29,9 @@ export async function requireBillingUser() {
 
 export async function requireBillingCustomer(purpose: "checkout" | "portal") {
   const user = await requireBillingUser();
-  const stripe = sandboxClient();
-  const customerId = await resolveBillingCustomer(
-    await getSql(),
-    stripe,
-    user,
-    purpose,
-  );
+  const sql = await getSql();
+  const config = await requireBillingConfig(sql);
+  const stripe = stripeClient(config.key);
+  const customerId = await resolveBillingCustomer(sql, stripe, user, purpose);
   return { userId: user.id, customerId, stripe };
 }

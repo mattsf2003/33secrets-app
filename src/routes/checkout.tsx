@@ -2,11 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, CheckCircle2, Clock3, LockKeyhole } from "lucide-react";
 import type { StripeEmbeddedCheckout } from "@stripe/stripe-js";
-import {
-  checkoutEnabled,
-  checkoutKey,
-  checkoutRequest,
-} from "@/lib/checkout-client";
+import { checkoutRequest } from "@/lib/checkout-client";
 import type { CheckoutState } from "@/lib/checkout";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { usd } from "@/lib/pricing";
@@ -121,7 +117,7 @@ function Checkout() {
           timeout = window.setTimeout(refresh, data.paid ? 3000 : 10000);
         return;
       }
-      if (!checkoutEnabled || !data.clientSecret) {
+      if (!data.publishableKey || !data.clientSecret) {
         setError("Stripe sandbox checkout isn’t configured.");
         return;
       }
@@ -132,7 +128,7 @@ function Checkout() {
         if (controller.signal.aborted) return;
         failure =
           "Couldn’t connect to Stripe. Check your connection and reload checkout.";
-        const stripe = await loadStripe(checkoutKey);
+        const stripe = await loadStripe(data.publishableKey);
         if (controller.signal.aborted) return;
         if (!stripe) throw new Error();
         failure =

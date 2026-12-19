@@ -135,11 +135,11 @@ test("sandbox publication and retirement preserve pricing through failures and s
     },
   };
   assert.equal(await getPricing(sql), null);
-  const prices = await preparePrices(stripe, null, initial);
+  const prices = await preparePrices(stripe, null, initial, "sandbox");
   await publish(0, initial, prices, null);
   const current = await getPricing(sql);
   assert.deepEqual(current.pricing, initial);
-  await preparePrices(stripe, current, initial);
+  await preparePrices(stripe, current, initial, "sandbox");
   assert.equal(catalog.length, 2);
   const revised = {
     monthly: { amount: 2995, enabled: true },
@@ -149,10 +149,13 @@ test("sandbox publication and retirement preserve pricing through failures and s
   stripe.prices.create = async () => {
     throw new Error("Offline");
   };
-  await assert.rejects(preparePrices(stripe, current, revised), /Offline/);
+  await assert.rejects(
+    preparePrices(stripe, current, revised, "sandbox"),
+    /Offline/,
+  );
   stripe.prices.create = create;
-  const changes = await preparePrices(stripe, current, revised);
-  await preparePrices(stripe, current, revised);
+  const changes = await preparePrices(stripe, current, revised, "sandbox");
+  await preparePrices(stripe, current, revised, "sandbox");
   assert.equal(catalog.length, 3);
   assert.deepEqual(changes.annual, prices.annual);
   await assert.rejects(publish(1, revised, changes, "b"), StalePricing);
@@ -179,7 +182,7 @@ test("sandbox publication and retirement preserve pricing through failures and s
   assert.equal(catalog[2].active, true);
   catalog[2].livemode = true;
   await assert.rejects(
-    preparePrices(stripe, await getPricing(sql), revised),
+    preparePrices(stripe, await getPricing(sql), revised, "sandbox"),
     /Unexpected Stripe price/,
   );
   catalog[2].livemode = false;
@@ -194,7 +197,7 @@ test("sandbox publication and retirement preserve pricing through failures and s
       process.env.VERCEL_ENV = "development";
       const snapshot = await getPricing(sql);
       const next = { ...revised, monthly: { amount: 3900, enabled: true } };
-      const dev = await preparePrices(stripe, snapshot, next);
+      const dev = await preparePrices(stripe, snapshot, next, "sandbox");
       const byId = (id) => catalog.find((p) => p.id === id);
       assert.match(
         byId(dev.monthly.id).lookup_key,
@@ -204,13 +207,16 @@ test("sandbox publication and retirement preserve pricing through failures and s
       // Reproduce the unscoped monthly price left by the previous Preview.
       catalog[2].lookup_key = "33secrets_unlimited_monthly_v2_2995";
       process.env.VERCEL_ENV = "preview";
-      const preview = await preparePrices(stripe, snapshot, next);
+      const preview = await preparePrices(stripe, snapshot, next, "sandbox");
       assert.notEqual(preview.monthly.id, dev.monthly.id);
       assert.match(
         byId(preview.monthly.id).lookup_key,
         /_staging_monthly_v3_3900$/,
       );
-      assert.deepEqual(await preparePrices(stripe, snapshot, next), preview);
+      assert.deepEqual(
+        await preparePrices(stripe, snapshot, next, "sandbox"),
+        preview,
+      );
       await publish(2, next, preview, "a");
       await retirePrices(stripe, sql);
       assert.equal(catalog[2].active, true);
@@ -223,6 +229,7 @@ test("sandbox publication and retirement preserve pricing through failures and s
         stripe,
         await getPricing(sql),
         initial,
+        "sandbox",
       );
       await publish(3, initial, restore, "a");
       await retirePrices(stripe, sql);
