@@ -12,7 +12,12 @@ import {
 import { getQuote } from "../src/lib/promotions.server.ts";
 import { displayedTerms } from "../src/lib/checkout.ts";
 
-test("embedded checkout", async (t) => {
+for (const mode of ["sandbox", "live"])
+  test(mode + " embedded checkout", (t) => checkoutTests(t, mode));
+
+async function checkoutTests(t, mode) {
+  const live = mode === "live";
+  const prefix = live ? "cs_live_" : "cs_test_";
   const db = new PGlite();
   t.after(() => db.close());
   const dir = new URL("../migrations/", import.meta.url);
@@ -24,9 +29,9 @@ test("embedded checkout", async (t) => {
     .sort())
     await db.exec(readFileSync(new URL(name, dir), "utf8"));
   await db.exec(`insert into "user"(id,name,email,"emailVerified",role) values ('buyer','Buyer','buyer@example.com',false,'customer'),('other','Other','other@example.com',false,'admin');
- insert into stripe_customers(user_id,stripe_customer_id,linked_at) values('buyer','cus_buyer',now());
+ insert into stripe_customers(user_id,stripe_customer_id,linked_at,livemode) values('buyer','cus_buyer',now(),${live});
  insert into trial_usage(user_id) values ('buyer');
- insert into subscription_prices(stripe_price_id,plan_code,amount_cents,livemode,currency,stripe_product_id) values ('price_monthly','monthly',9700,false,'usd','33secrets_unlimited'),('price_annual','annual',91200,false,'usd','33secrets_unlimited');
+ insert into subscription_prices(stripe_price_id,plan_code,amount_cents,livemode,currency,stripe_product_id) values ('price_monthly','monthly',9700,${live},'usd','33secrets_unlimited'),('price_annual','annual',91200,${live},'usd','33secrets_unlimited');
  update subscription_plans set current_price_id='price_'||code,updated_at=now(),revision=1;`);
   const sql = {
     query: async (text, params) => (await db.query(text, params)).rows,
@@ -47,13 +52,13 @@ test("embedded checkout", async (t) => {
         create: async (p, { idempotencyKey: key }) => {
           requests.push(p);
           if (!created.has(key)) {
-            const id = "cs_test_" + sessions.size;
+            const id = prefix + sessions.size;
             const amount =
               p.line_items[0].price === "price_monthly" ? 9700 : 91200;
             const row = {
               ...p,
               id,
-              livemode: false,
+              livemode: live,
               currency: "usd",
               status: "open",
               payment_status: "unpaid",
@@ -77,10 +82,12 @@ test("embedded checkout", async (t) => {
     action: "start",
     plan,
     code,
-    terms: displayedTerms(await getQuote(sql, code), plan),
+    terms: displayedTerms({ ...(await getQuote(sql, code)), live }, plan),
   });
-  const start = (data) => startCheckout(sql, stripe, "cus_buyer", data, origin);
-  const status = (id, user = "buyer") => checkoutStatus(sql, stripe, user, id);
+  const start = (data) =>
+    startCheckout(sql, stripe, "cus_buyer", data, origin, mode);
+  const status = (id, user = "buyer") =>
+    checkoutStatus(sql, stripe, user, id, mode);
   await t.test(
     "restricted table, strict inputs, stale rates, hidden plans and paid accounts",
     async () => {
@@ -93,6 +100,8 @@ test("embedded checkout", async (t) => {
         { amount: 100 },
         { stripePriceId: "x" },
         { customerId: "x" },
+        { mode },
+        { live },
         { plan: "other" },
       ])
         assert.equal(
@@ -110,7 +119,10 @@ test("embedded checkout", async (t) => {
       await db.exec(
         "update subscription_plans set enabled=false where code='monthly'",
       );
-      await assert.rejects(checkoutOffer(sql, request), /offer has changed/);
+      await assert.rejects(
+        checkoutOffer(sql, request, mode),
+        /offer has changed/,
+      );
       await db.exec(
         "update subscription_plans set enabled=true; update trial_usage set paid_until=now()+interval '1 day'",
       );
@@ -151,10 +163,32 @@ test("embedded checkout", async (t) => {
       assert.equal(requests[0].allow_promotion_codes, undefined);
       assert.equal((await status(first)).clientSecret, "temporary");
       await assert.rejects(status(first, "other"), /unavailable/);
+      assert.equal((await status(first)).live, live);
+      assert.equal(
+        checkoutRequest.safeParse({ action: "status", sessionId: first })
+          .success,
+        true,
+      );
+      const opposite = live ? "sandbox" : "live";
+      await assert.rejects(
+        checkoutStatus(sql, stripe, "buyer", first, opposite),
+        /unavailable/,
+      );
+      await assert.rejects(checkoutOffer(sql, request, opposite), /changed/);
+      await assert.rejects(
+        start({
+          ...request,
+          terms: displayedTerms(
+            { ...(await getQuote(sql, null)), live: !live },
+            "monthly",
+          ),
+        }),
+        /changed/,
+      );
       const original = sessions.get(first);
-      original.livemode = true;
+      original.livemode = !live;
       await assert.rejects(status(first), /unavailable/);
-      original.livemode = false;
+      original.livemode = live;
       original.amount_total = 12;
       await assert.rejects(status(first), /unavailable/);
       original.amount_total = 9700;
@@ -167,8 +201,8 @@ test("embedded checkout", async (t) => {
  values (gen_random_uuid(),'Sale',null,'both','percent',20,'once',now()-interval '1 day',now()+interval '1 day','published','sale',null),
  (gen_random_uuid(),'Member','MEMBER','monthly','fixed',3000,'forever',now()-interval '1 day',now()+interval '1 day','published','deal','promo_member')`);
       const annual = await start(await input("annual"));
-      assert.equal((await status("cs_test_0")).status, "expired");
-      assert.equal((await status("cs_test_0")).clientSecret, undefined);
+      assert.equal((await status(prefix + "0")).status, "expired");
+      assert.equal((await status(prefix + "0")).clientSecret, undefined);
       assert.deepEqual(requests.at(-1).discounts, [{ coupon: "sale" }]);
       assert.equal((await status(annual)).renewal, 91200);
       assert.equal((await status(annual)).amount, 72960);
@@ -191,13 +225,15 @@ test("embedded checkout", async (t) => {
       const id = await start(await input());
       const row = sessions.get(id);
       row.status = "complete";
-      assert.equal((await status(id)).paid, false);
+      const processing = await status(id);
+      assert.equal(processing.paid, false);
+      assert.equal(processing.paymentFailed, false);
       row.payment_status = "paid";
       const result = await status(id);
       assert.equal(result.clientSecret, undefined);
       assert.equal(result.paid, true);
       assert.equal(result.membership, "pending");
-      subscriptions.push({ status: "active", livemode: false });
+      subscriptions.push({ status: "active", livemode: live });
       await assert.rejects(start(await input()), /already/);
       assert.deepEqual(
         await sql.query(
@@ -209,6 +245,28 @@ test("embedded checkout", async (t) => {
         { paid_until: null },
       ]);
       assert.equal((await sql.query("select * from subscriptions")).length, 0);
+    },
+  );
+  await t.test(
+    "only processed failures for this unpaid session and mode report a failed payment",
+    async () => {
+      const row = [...sessions.values()].at(-1);
+      assert.equal(row.status, "complete");
+      row.payment_status = "unpaid";
+      await sql.query(
+        `insert into stripe_events(stripe_event_id,event_type,object_id,livemode,stripe_created_at,processed_at)
+      values('evt_failed','checkout.session.async_payment_failed',$1,$2,now(),null),
+      ('evt_other','checkout.session.async_payment_failed','cs_other',$2,now(),now()),
+      ('evt_wrongmode','checkout.session.async_payment_failed',$1,not $2,now(),now())`,
+        [row.id, live],
+      );
+      assert.equal((await status(row.id)).paymentFailed, false);
+      await db.exec(
+        "update stripe_events set processed_at=now() where stripe_event_id='evt_failed'",
+      );
+      assert.equal((await status(row.id)).paymentFailed, true);
+      row.payment_status = "paid";
+      assert.equal((await status(row.id)).paymentFailed, false);
     },
   );
   await t.test(
@@ -242,4 +300,4 @@ test("embedded checkout", async (t) => {
       );
     },
   );
-});
+}

@@ -2,7 +2,8 @@ import Stripe from "stripe";
 import {
   checkStripeCatalog,
   matchesStripeMode,
-  requireRuntimeMode,
+  stripeLive,
+  matchesCheckoutId,
   type StripeMode,
 } from "./stripe-config.server.ts";
 import type { Query } from "./pricing.server.ts";
@@ -117,12 +118,17 @@ async function snapshot(
   stripe: Stripe,
   customer: string,
   subscription: string,
+  mode: StripeMode,
   checkout?: string,
 ) {
   const sub = await stripe.subscriptions.retrieve(subscription, {
     expand: ["latest_invoice"],
   });
-  if (sub.livemode || sub.id !== subscription || id(sub.customer) !== customer)
+  if (
+    !matchesStripeMode(mode, sub.livemode) ||
+    sub.id !== subscription ||
+    id(sub.customer) !== customer
+  )
     throw new InvalidBillingData();
   if (sub.metadata.app !== "33secrets") return;
   const [attempt] = await sql.query<Attempt>(
@@ -131,14 +137,15 @@ async function snapshot(
             EXISTS (SELECT 1 FROM subscriptions s WHERE s.stripe_subscription_id=$3
                     AND s.stripe_customer_id=a.stripe_customer_id) AS known
        FROM stripe_checkout_sessions a JOIN subscription_prices p USING (stripe_price_id)
-      WHERE a.id=$1 AND a.stripe_customer_id=$2 AND NOT p.livemode
+      WHERE a.id=$1 AND a.stripe_customer_id=$2 AND p.livemode=$5
         AND p.stripe_product_id=$4 AND a.stripe_session_id IS NOT NULL`,
-    [sub.metadata.attempt_id, customer, sub.id, productId],
+    [sub.metadata.attempt_id, customer, sub.id, productId, stripeLive(mode)],
   );
   const [item] = sub.items.data;
   const price = item?.price;
   if (
     !attempt ||
+    !matchesCheckoutId(mode, attempt.stripe_session_id) ||
     (checkout && checkout !== attempt.stripe_session_id) ||
     sub.items.has_more ||
     sub.items.data.length !== 1 ||
@@ -147,7 +154,7 @@ async function snapshot(
     sub.metadata.price_id !== attempt.stripe_price_id ||
     (sub.metadata.promotion_id ?? null) !== attempt.promotion_id ||
     price.id !== attempt.stripe_price_id ||
-    price.livemode ||
+    !matchesStripeMode(mode, price.livemode) ||
     price.currency !== "usd" ||
     price.unit_amount !== attempt.regular ||
     id(price.product) !== productId ||
@@ -163,7 +170,8 @@ async function snapshot(
       attempt.stripe_session_id,
     );
     if (
-      session.livemode ||
+      !matchesStripeMode(mode, session.livemode) ||
+      session.id !== attempt.stripe_session_id ||
       session.mode !== "subscription" ||
       session.client_reference_id !== sub.metadata.attempt_id ||
       id(session.customer) !== customer ||
@@ -177,7 +185,7 @@ async function snapshot(
   if (
     typeof invoice === "string" ||
     (invoice &&
-      (invoice.livemode ||
+      (!matchesStripeMode(mode, invoice.livemode) ||
         invoice.currency !== "usd" ||
         id(invoice.customer) !== customer ||
         id(invoice.parent?.subscription_details?.subscription) !== sub.id))
@@ -253,19 +261,24 @@ async function reconcile(
   stripe: Stripe,
   event: Stripe.Event,
   ref: NonNullable<ReturnType<typeof target>>,
+  mode: StripeMode,
 ) {
   const { customer, subscription, checkout } = ref;
+  if (checkout && !matchesCheckoutId(mode, checkout))
+    throw new InvalidBillingData();
   if (!customer) return markProcessed(db.sql, event.id);
   const [owner] = await db.sql.query<{
     user_id: string;
     sync_revision: number;
+    livemode: boolean;
   }>(
-    "SELECT user_id,sync_revision FROM stripe_customers WHERE stripe_customer_id=$1 AND NOT livemode",
+    "SELECT user_id,sync_revision,livemode FROM stripe_customers WHERE stripe_customer_id=$1",
     [customer],
   );
   if (!owner) return markProcessed(db.sql, event.id);
+  if (!matchesStripeMode(mode, owner.livemode)) throw new InvalidBillingData();
   const data = subscription
-    ? await snapshot(db.sql, stripe, customer, subscription, checkout)
+    ? await snapshot(db.sql, stripe, customer, subscription, mode, checkout)
     : null;
   if (!data && !checkout) return markProcessed(db.sql, event.id);
   await db.transaction(async (sql) => {
@@ -276,8 +289,8 @@ async function reconcile(
     if (!pending.length) return;
     const locked = await sql.query(
       `UPDATE stripe_customers SET sync_revision=sync_revision+1
-       WHERE stripe_customer_id=$1 AND user_id=$2 AND sync_revision=$3 AND NOT livemode RETURNING user_id`,
-      [customer, owner.user_id, owner.sync_revision],
+       WHERE stripe_customer_id=$1 AND user_id=$2 AND sync_revision=$3 AND livemode=$4 RETURNING user_id`,
+      [customer, owner.user_id, owner.sync_revision, stripeLive(mode)],
     );
     if (!locked.length) throw new ConcurrentSync();
     if (data) await apply(sql, owner.user_id, customer, data);
@@ -306,22 +319,32 @@ async function markProcessed(sql: Query, eventId: string) {
   );
 }
 
-async function processEvent(db: Database, stripe: Stripe, event: Stripe.Event) {
+async function processEvent(
+  db: Database,
+  stripe: Stripe,
+  event: Stripe.Event,
+  mode: StripeMode,
+) {
   const ref = target(event);
   if (!ref?.customer || !("id" in event.data.object)) return;
-  if (event.livemode !== false) throw new InvalidBillingData();
   const claimed = await db.sql.query(
     `INSERT INTO stripe_events AS e (stripe_event_id,event_type,livemode,stripe_created_at,object_id,attempts)
-     VALUES ($1,$2,false,to_timestamp($3),$4,1)
+     VALUES ($1,$2,$5,to_timestamp($3),$4,1)
      ON CONFLICT (stripe_event_id) DO UPDATE SET attempts=e.attempts+1
-     WHERE e.processed_at IS NULL RETURNING stripe_event_id`,
-    [event.id, event.type, event.created, event.data.object.id],
+     WHERE e.processed_at IS NULL AND e.livemode=excluded.livemode RETURNING stripe_event_id`,
+    [
+      event.id,
+      event.type,
+      event.created,
+      event.data.object.id,
+      stripeLive(mode),
+    ],
   );
   if (!claimed.length) return;
   try {
     for (let retry = 0; ; retry++) {
       try {
-        await reconcile(db, stripe, event, ref);
+        await reconcile(db, stripe, event, ref, mode);
         break;
       } catch (error) {
         // A single payment can produce checkout, subscription and both
@@ -369,11 +392,10 @@ export async function handleWebhook(
   } catch {
     return new Response(null, { status: 400 });
   }
-  requireRuntimeMode(config.mode);
   if (supported.has(event.type)) {
     const db = await connect();
     await checkStripeCatalog(db.sql, config.mode);
-    await processEvent(db, db.stripe, event);
+    await processEvent(db, db.stripe, event, config.mode);
   }
   return new Response(null, { status: 200 });
 }

@@ -66,7 +66,15 @@ test("USD input, disabled plans and derived annual savings", () => {
   );
 });
 
-test("sandbox publication and retirement preserve pricing through failures and stale edits", async (t) => {
+for (const mode of ["sandbox", "live"])
+  test(
+    mode +
+      " publication and retirement preserve pricing through failures and stale edits",
+    (t) => pricingTests(t, mode),
+  );
+
+async function pricingTests(t, mode) {
+  const live = mode === "live";
   const db = new PGlite();
   t.after(() => db.close());
   await db.exec(`create table _migrations(name text primary key);
@@ -102,7 +110,7 @@ test("sandbox publication and retirement preserve pricing through failures and s
     products: {
       retrieve: async () => ({
         active: true,
-        livemode: false,
+        livemode: live,
         metadata: { app: "33secrets" },
       }),
     },
@@ -116,7 +124,7 @@ test("sandbox publication and retirement preserve pricing through failures and s
           ...params,
           id: "price_" + catalog.length,
           active: true,
-          livemode: false,
+          livemode: live,
           billing_scheme: "per_unit",
           recurring: {
             ...params.recurring,
@@ -135,11 +143,11 @@ test("sandbox publication and retirement preserve pricing through failures and s
     },
   };
   assert.equal(await getPricing(sql), null);
-  const prices = await preparePrices(stripe, null, initial, "sandbox");
+  const prices = await preparePrices(stripe, null, initial, mode);
   await publish(0, initial, prices, null);
   const current = await getPricing(sql);
   assert.deepEqual(current.pricing, initial);
-  await preparePrices(stripe, current, initial, "sandbox");
+  await preparePrices(stripe, current, initial, mode);
   assert.equal(catalog.length, 2);
   const revised = {
     monthly: { amount: 2995, enabled: true },
@@ -150,12 +158,12 @@ test("sandbox publication and retirement preserve pricing through failures and s
     throw new Error("Offline");
   };
   await assert.rejects(
-    preparePrices(stripe, current, revised, "sandbox"),
+    preparePrices(stripe, current, revised, mode),
     /Offline/,
   );
   stripe.prices.create = create;
-  const changes = await preparePrices(stripe, current, revised, "sandbox");
-  await preparePrices(stripe, current, revised, "sandbox");
+  const changes = await preparePrices(stripe, current, revised, mode);
+  await preparePrices(stripe, current, revised, mode);
   assert.equal(catalog.length, 3);
   assert.deepEqual(changes.annual, prices.annual);
   await assert.rejects(publish(1, revised, changes, "b"), StalePricing);
@@ -169,23 +177,25 @@ test("sandbox publication and retirement preserve pricing through failures and s
   stripe.prices.update = async () => {
     throw new Error("Unavailable");
   };
-  await assert.rejects(retirePrices(stripe, sql));
+  await assert.rejects(retirePrices(stripe, sql, mode));
   assert.equal((await adminPricing(sql)).history[0].archived, false);
   stripe.prices.update = update;
-  await retirePrices(stripe, sql);
+  await retirePrices(stripe, sql, mode);
   const result = await adminPricing(sql);
   assert.equal(result.history.length, 1);
   assert.equal(result.history[0].amount, 2495);
   assert.equal(result.history[0].archived, true);
   assert.equal(result.updatedBy, "Taylor");
+  assert.equal(result.live, live);
   assert.equal(catalog[0].active, false);
   assert.equal(catalog[2].active, true);
-  catalog[2].livemode = true;
+  catalog[2].livemode = !live;
   await assert.rejects(
-    preparePrices(stripe, await getPricing(sql), revised, "sandbox"),
+    preparePrices(stripe, await getPricing(sql), revised, mode),
     /Unexpected Stripe price/,
   );
-  catalog[2].livemode = false;
+  catalog[2].livemode = live;
+  if (live) return;
   await t.test(
     "Preview edits and retirement stay inside the staging sandbox catalog",
     async (t) => {
@@ -218,7 +228,7 @@ test("sandbox publication and retirement preserve pricing through failures and s
         preview,
       );
       await publish(2, next, preview, "a");
-      await retirePrices(stripe, sql);
+      await retirePrices(stripe, sql, mode);
       assert.equal(catalog[2].active, true);
       assert.equal(
         (await adminPricing(sql)).history.every((row) => row.archived),
@@ -232,10 +242,10 @@ test("sandbox publication and retirement preserve pricing through failures and s
         "sandbox",
       );
       await publish(3, initial, restore, "a");
-      await retirePrices(stripe, sql);
+      await retirePrices(stripe, sql, mode);
       assert.equal(byId(preview.monthly.id).active, false);
       assert.equal(byId(dev.monthly.id).active, true);
       assert.equal(byId(restore.monthly.id).active, true);
     },
   );
-});
+}

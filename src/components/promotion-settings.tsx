@@ -19,9 +19,16 @@ import {
   type Terms,
   type Offers,
 } from "@/lib/promotions";
+import { BillingEnvironment, LiveBillingReview } from "./billing-review";
+import {
+  promotionReview,
+  reviewHeader,
+  reviewedMode,
+  type PromotionChange,
+} from "@/lib/billing-review";
 import { PlanOptions } from "./plan-options";
 
-type Catalog = { items: Promotion[]; pricing: Pricing };
+type Catalog = { live: boolean; items: Promotion[]; pricing: Pricing };
 const endpoint = "/api/admin/promotions";
 const panel = "rounded-2xl border border-white/15 bg-surface";
 const field =
@@ -44,6 +51,7 @@ function localDate(date: Date) {
 export function PromotionSettings() {
   const [data, setData] = useState<Catalog>();
   const [creating, setCreating] = useState(false);
+  const [review, setReview] = useState<PromotionChange>();
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -59,27 +67,30 @@ export function PromotionSettings() {
     protectedFetch(endpoint, { signal: controller.signal, cache: "no-store" })
       .then(async (response) => {
         const result = await response.json();
-        if (!response.ok) throw new Error();
+        if (!response.ok) {
+          setError(
+            result.error ??
+              "Couldn’t load promotions. Check Stripe pricing and retry.",
+          );
+          return;
+        }
         setData(result);
         setCreating(!result.items.length);
       })
       .catch(() => {
         if (!controller.signal.aborted)
-          setError(
-            "Couldn’t load promotions. Check sandbox pricing and retry.",
-          );
+          setError("Couldn’t load promotions. Check Stripe pricing and retry.");
       });
     return () => controller.abort();
   }, [refresh]);
-  async function submit(
-    body:
-      | ({ action: "create"; startsAt: number | null } & Omit<
-          Terms,
-          "startsAt"
-        >)
-      | { action: "end" | "retry"; id: string },
-  ) {
-    if (busy) return;
+  function submit(body: PromotionChange) {
+    if (busy || !data) return;
+    if (data.live) setReview(body);
+    else void publish(body);
+  }
+  async function publish(body: PromotionChange) {
+    if (busy || !data) return;
+    setReview(undefined);
     setError("");
     setMessage("");
     setBusy(true);
@@ -87,7 +98,10 @@ export function PromotionSettings() {
     try {
       const response = await protectedFetch(endpoint, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          [reviewHeader]: reviewedMode(data.live),
+        },
         body: JSON.stringify(body),
       });
       const result = await response.json();
@@ -104,7 +118,9 @@ export function PromotionSettings() {
             ? "Promotion ended."
             : body.action === "retry"
               ? "Stripe sync complete."
-              : "Promotion saved.",
+              : body.startsAt && body.startsAt > now()
+                ? "Promotion scheduled."
+                : "Promotion started.",
         );
     } catch {
       setError(
@@ -187,7 +203,11 @@ export function PromotionSettings() {
               <button
                 className="min-h-10 text-muted hover:text-white"
                 disabled={busy}
-                onClick={() => setConfirm(p.id)}
+                onClick={() =>
+                  data?.live
+                    ? submit({ action: "end", id: p.id })
+                    : setConfirm(p.id)
+                }
               >
                 End early
               </button>
@@ -198,14 +218,21 @@ export function PromotionSettings() {
   }
   return (
     <section>
+      {data && <BillingEnvironment live={data.live} />}
+      {data && review && (
+        <LiveBillingReview
+          review={promotionReview(review, data.items, tick)}
+          cancel={() => setReview(undefined)}
+          confirm={() => void publish(review)}
+        />
+      )}
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold tracking-tight">
             Sales and promotions
           </h2>
           <p className="mt-1 text-sm text-muted">
-            Stripe sandbox · Times in{" "}
-            {Intl.DateTimeFormat().resolvedOptions().timeZone}
+            Times in {Intl.DateTimeFormat().resolvedOptions().timeZone}
           </p>
         </div>
         {data && !creating && (
@@ -231,6 +258,9 @@ export function PromotionSettings() {
             className="underline"
             onClick={() => {
               setError("");
+              setData(undefined);
+              setReview(undefined);
+              setConfirm("");
               setRefresh((n) => n + 1);
             }}
           >

@@ -1,7 +1,11 @@
 import Stripe from "stripe";
 import { planCodes, type PlanCode, type Pricing } from "./pricing.ts";
 import type { Query, PriceRef, Snapshot } from "./pricing.server";
-import { productId, type StripeMode } from "./stripe-config.server.ts";
+import {
+  productId,
+  stripeLive,
+  type StripeMode,
+} from "./stripe-config.server.ts";
 
 export { productId };
 const interval = { monthly: "month", annual: "year" } as const;
@@ -21,7 +25,7 @@ function pricePrefix(target: SandboxTarget | "production", code: PlanCode) {
 export async function ensureProduct(
   stripe: Stripe,
   initialize: boolean,
-  live = false,
+  live: boolean,
 ) {
   let product;
   try {
@@ -83,7 +87,7 @@ export async function preparePrices(
   mode: StripeMode,
   sandboxScope: SandboxTarget = sandboxTarget(),
 ) {
-  const live = mode === "live";
+  const live = stripeLive(mode);
   const target = live ? "production" : sandboxScope;
   for (const code of planCodes) {
     const old = current?.prices[code];
@@ -135,27 +139,36 @@ export async function preparePrices(
 
 // Only retire prices no longer selected in the committed database. A failed
 // Stripe archive remains visible for retry without undoing a successful save.
-export async function retirePrices(stripe: Stripe, sql: Query) {
-  const target = sandboxTarget();
+export async function retirePrices(
+  stripe: Stripe,
+  sql: Query,
+  mode: StripeMode,
+) {
+  const live = stripeLive(mode);
+  const target = live ? "production" : sandboxTarget();
   const old = await sql.query<{ id: string; code: PlanCode }>(
     `
     SELECT v.stripe_price_id AS id, v.plan_code AS code FROM subscription_prices v
     JOIN subscription_plans p ON p.code=v.plan_code
     WHERE v.stripe_price_id<>p.current_price_id AND v.archived_at IS NULL
-      AND v.stripe_product_id=$1 AND NOT v.livemode`,
-    [productId],
+      AND v.stripe_product_id=$1 AND v.livemode=$2`,
+    [productId, live],
   );
   for (const { id, code } of old) {
     const price = await stripe.prices.retrieve(id);
-    if (price.id !== id || price.livemode || price.product !== productId)
+    if (
+      price.id !== id ||
+      price.livemode !== live ||
+      price.product !== productId
+    )
       throw new Error("Unexpected Stripe price");
-    // Older, unscoped prices may still serve another database. Retire them
-    // locally only. Never deactivate another environment's Stripe price.
+    // Each sandbox database owns only its scoped prices. The dedicated
+    // live catalog uses the original product prefix in the live account.
     if (price.active && price.lookup_key?.startsWith(pricePrefix(target, code)))
       await stripe.prices.update(id, { active: false });
     await sql.query(
-      "UPDATE subscription_prices SET archived_at=now() WHERE stripe_price_id=$1",
-      [id],
+      "UPDATE subscription_prices SET archived_at=now() WHERE stripe_price_id=$1 AND livemode=$2",
+      [id, live],
     );
   }
 }

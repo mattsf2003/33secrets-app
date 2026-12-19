@@ -1,13 +1,9 @@
 import { Check, TicketPercent } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import {
-  codePattern,
-  normalizeCode,
-  type Offers,
-  type Quote,
-} from "@/lib/promotions";
-import { displayedTerms } from "@/lib/checkout";
+import { codePattern, normalizeCode, type Offers } from "@/lib/promotions";
+import { displayedTerms, type BillingQuote } from "@/lib/checkout";
 import { checkoutRequest } from "@/lib/checkout-client";
+import { billingLabels, paymentTerms } from "@/lib/billing-messages";
 import { cn } from "@/lib/cn";
 import {
   annualDetails,
@@ -177,7 +173,7 @@ export function MembershipPlans({
   beforeLeave: () => void;
 }) {
   const [selected, setSelected] = useState(initialPlan);
-  const [plans, setPlans] = useState<Quote>();
+  const [plans, setPlans] = useState<BillingQuote>();
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [code, setCode] = useState(returnCode);
@@ -213,7 +209,7 @@ export function MembershipPlans({
             : {}),
         });
         if (!response.ok) throw new Error();
-        const quote: Quote = await response.json();
+        const quote: BillingQuote = await response.json();
         if (current.signal.aborted) return;
         setPlans(quote);
         setFailed(false);
@@ -247,7 +243,7 @@ export function MembershipPlans({
   if (failed)
     return (
       <p role="alert" className="py-4 text-sm text-muted">
-        Couldn’t load pricing.{" "}
+        Membership pricing is temporarily unavailable.{" "}
         <button
           className="text-gold-light underline"
           onClick={() => {
@@ -256,7 +252,7 @@ export function MembershipPlans({
             setRetry((n) => n + 1);
           }}
         >
-          Retry without a code
+          {code ? "Retry without a code" : "Retry"}
         </button>
       </p>
     );
@@ -273,7 +269,10 @@ export function MembershipPlans({
         ? "annual"
         : "monthly";
   const applied = plans.codeStatus === "applied";
-  const covers = plans.offers?.[choice]?.byCode;
+  const offer = plans.offers?.[choice];
+  const covers = offer?.byCode;
+  const regular = plans[choice];
+  const amount = offer?.amount ?? regular;
   async function begin() {
     if (!plans || busy || starting || pendingCheckout.current) return;
     if (needsSignIn || needsVerification) {
@@ -379,7 +378,7 @@ export function MembershipPlans({
                         " plan only."
                     : code === normalizeCode(input) &&
                         plans.codeStatus === "invalid"
-                      ? "This code is invalid or unavailable."
+                      ? "This promo code is invalid, expired or unavailable for these plans."
                       : code === normalizeCode(input) &&
                           plans.codeStatus === "better-sale"
                         ? "The current sale already gives you the best price."
@@ -395,6 +394,18 @@ export function MembershipPlans({
               <TicketPercent className="size-4" />
               Have a promo code?
             </button>
+          )}
+          {regular !== undefined && amount !== undefined && (
+            <p
+              className="mt-2 text-sm leading-relaxed text-muted"
+              aria-live="polite"
+            >
+              {paymentTerms(
+                choice,
+                amount,
+                offer?.duration === "forever" ? amount : regular,
+              )}
+            </p>
           )}
           <button
             type="button"
@@ -416,7 +427,7 @@ export function MembershipPlans({
             </p>
           )}
           <p className="mt-3 text-center text-xs text-muted">
-            Stripe sandbox · Test payments only
+            {billingLabels(plans.live).checkout}
           </p>
         </>
       )}

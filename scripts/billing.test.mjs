@@ -9,7 +9,13 @@ import {
 import { productId } from "../src/lib/stripe-pricing.server.ts";
 import { billingSummary } from "../src/lib/stripe-portal.server.ts";
 
-test("Stripe billing identities and private billing records", async (t) => {
+for (const mode of ["sandbox", "live"])
+  test(mode + " Stripe billing identities and private billing records", (t) =>
+    billingTests(t, mode),
+  );
+
+async function billingTests(t, mode) {
+  const live = mode === "live";
   const db = new PGlite();
   t.after(() => db.close());
   await db.exec(`create table _migrations(name text primary key);
@@ -28,14 +34,14 @@ test("Stripe billing identities and private billing records", async (t) => {
     from unnest(array['one','two','retry','old','ambiguous','mismatch']) as id;
     insert into trial_usage(user_id) values('one');
     insert into subscription_prices (stripe_price_id, plan_code, stripe_product_id,livemode,currency,amount_cents)
-      values ('price_m','monthly','33secrets_unlimited',false,'usd',9700);
+      values ('price_m','monthly','33secrets_unlimited',${live},'usd',9700);
     update subscription_plans set current_price_id='price_m' where code='monthly'`);
   const created = new Map();
   const attempts = [];
   let lost = false;
   const stripe = {
     prices: {
-      retrieve: async (id) => ({ id, product: productId, livemode: false }),
+      retrieve: async (id) => ({ id, product: productId, livemode: live }),
     },
     customers: {
       create: async (params, { idempotencyKey: key }) => {
@@ -44,7 +50,7 @@ test("Stripe billing identities and private billing records", async (t) => {
           created.set(key, {
             ...params,
             id: "cus_" + created.size,
-            livemode: false,
+            livemode: live,
           });
         if (lost) throw Error("sensitive upstream details");
         return created.get(key);
@@ -64,6 +70,7 @@ test("Stripe billing identities and private billing records", async (t) => {
       stripe,
       { id, role: "customer", email: "ignored@example.com" },
       purpose,
+      mode,
     );
 
   await t.test(
@@ -85,9 +92,9 @@ test("Stripe billing identities and private billing records", async (t) => {
       stripe.prices.retrieve = async (id) => ({
         id,
         product: productId,
-        livemode: true,
+        livemode: !live,
       });
-      await assert.rejects(resolve("one"), /sandbox/);
+      await assert.rejects(resolve("one"), /account does not match/);
       stripe.prices.retrieve = retrieve;
       assert.deepEqual(await query("select * from stripe_customers"), []);
       assert.equal(attempts.length, 0);
@@ -115,6 +122,19 @@ test("Stripe billing identities and private billing records", async (t) => {
         "select * from stripe_customers where user_id='one'",
       );
       assert.equal(link.billing_id, customer.metadata.billing_id);
+      assert.equal(link.livemode, live);
+      const opposite = live ? "sandbox" : "live";
+      await assert.rejects(
+        resolveBillingCustomer(
+          sql,
+          stripe,
+          { id: "one" },
+          "checkout",
+          opposite,
+        ),
+        BillingCustomerError,
+      );
+      assert.equal((await billingSummary(sql, "one", opposite)).linked, false);
       assert.equal(link.pending_email, null);
       assert.ok(link.linked_at);
       await assert.rejects(
@@ -150,7 +170,8 @@ test("Stripe billing identities and private billing records", async (t) => {
       const key = attempts.at(-1);
       lost = false;
       await query(
-        "insert into stripe_customers(user_id,pending_email) values('ambiguous','one@example.com')",
+        "insert into stripe_customers(user_id,pending_email,livemode) values('ambiguous','one@example.com',$1)",
+        [live],
       );
       await query(
         "update stripe_customers set created_at=now()-interval '2 days' where stripe_customer_id is null",
@@ -169,7 +190,7 @@ test("Stripe billing identities and private billing records", async (t) => {
     },
   );
   await t.test(
-    "deleted, live and mismatched Stripe customers fail closed",
+    "deleted, cross-mode and mismatched Stripe customers fail closed",
     async () => {
       const id = await resolve("mismatch");
       const original = stripe.customers.retrieve;
@@ -177,7 +198,7 @@ test("Stripe billing identities and private billing records", async (t) => {
       const count = attempts.length;
       for (const overrides of [
         { deleted: true },
-        { livemode: true },
+        { livemode: !live },
         { id: "cus_other" },
         { metadata: { app: "other" } },
         { metadata: { ...saved.metadata, billing_id: "other" } },
@@ -204,7 +225,8 @@ test("Stripe billing identities and private billing records", async (t) => {
       await insert(id, "monthly");
       const event = () =>
         query(
-          "insert into stripe_events(stripe_event_id,event_type,livemode,stripe_created_at) values('evt_1','invoice.paid',false,now())",
+          "insert into stripe_events(stripe_event_id,event_type,livemode,stripe_created_at) values('evt_1','invoice.paid',$1,now())",
+          [live],
         );
       await event();
       await assert.rejects(event(), { code: "23505" });
@@ -221,29 +243,40 @@ test("Stripe billing identities and private billing records", async (t) => {
   await t.test(
     "portal summaries isolate accounts and retain access to invoices after cancellation",
     async () => {
-      assert.equal((await billingSummary(sql, "unknown")).linked, false);
-      assert.equal((await billingSummary(sql, "ambiguous")).linked, false);
-      assert.equal((await billingSummary(sql, "two")).plan, null);
+      assert.equal((await billingSummary(sql, "unknown", mode)).linked, false);
+      assert.equal(
+        (await billingSummary(sql, "ambiguous", mode)).linked,
+        false,
+      );
+      assert.equal((await billingSummary(sql, "two", mode)).plan, null);
       await query(
         "update subscriptions set current_period_end=to_timestamp(2000000000)",
       );
-      assert.deepEqual(await billingSummary(sql, "one"), {
+      assert.deepEqual(await billingSummary(sql, "one", mode), {
+        live,
         linked: true,
         plan: "monthly",
         status: "active",
         endsAt: null,
         renewsAt: 2000000000,
+        paidUntil: null,
       });
-      await query("update subscriptions set cancel_at_period_end=true");
-      assert.equal((await billingSummary(sql, "one")).endsAt, 2000000000);
+      await query(
+        "update subscriptions set paid_until=to_timestamp(2000000000), cancel_at_period_end=true",
+      );
+      assert.equal(
+        (await billingSummary(sql, "one", mode)).paidUntil,
+        2000000000,
+      );
+      assert.equal((await billingSummary(sql, "one", mode)).endsAt, 2000000000);
       await query(
         "update subscriptions set cancel_at_period_end=false,cancel_at=to_timestamp(1900000000)",
       );
-      assert.equal((await billingSummary(sql, "one")).endsAt, 1900000000);
+      assert.equal((await billingSummary(sql, "one", mode)).endsAt, 1900000000);
       await query("update subscriptions set status='canceled'");
-      const summary = await billingSummary(sql, "one");
+      const summary = await billingSummary(sql, "one", mode);
       assert.equal(summary.linked, true);
       assert.equal(summary.status, "canceled");
     },
   );
-});
+}

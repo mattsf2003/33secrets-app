@@ -1,4 +1,6 @@
 import { test } from "node:test";
+import Stripe from "stripe";
+import { syncStripePromotion } from "../src/lib/stripe-promotions.server.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
@@ -95,7 +97,15 @@ test("only valid create fields and normalized promo codes", () => {
       false,
     );
 });
-test("private promotions, publication retries, concurrency, stop and regular price controls", async (t) => {
+for (const mode of ["sandbox", "live"])
+  test(
+    mode +
+      " private promotions, publication retries, concurrency, stop and regular price controls",
+    (t) => promotionTests(t, mode),
+  );
+
+async function promotionTests(t, mode) {
+  const live = mode === "live";
   const db = new PGlite();
   t.after(() => db.close());
   await db.exec(
@@ -137,7 +147,7 @@ test("private promotions, publication retries, concurrency, stop and regular pri
     id: plan,
     amount: pricing[plan].amount,
     product: "33secrets_unlimited",
-    live: false,
+    live,
   });
   await tx((q) =>
     publishPricing(
@@ -150,8 +160,20 @@ test("private promotions, publication retries, concurrency, stop and regular pri
   );
   const create = (data = {}, actor = "a") =>
     tx((q) =>
-      reservePromotion(q, { ...terms, action: "create", ...data }, actor),
+      reservePromotion(q, { ...terms, action: "create", ...data }, actor, mode),
     );
+  assert.equal((await adminPromotions(sql)).live, live);
+  await assert.rejects(
+    tx((q) =>
+      reservePromotion(
+        q,
+        { ...terms, action: "create" },
+        "a",
+        live ? "sandbox" : "live",
+      ),
+    ),
+    /Set up Stripe pricing/,
+  );
   await assert.rejects(create({}, "b"), /Administrator/);
   await assert.rejects(create({ value: 100 }), /percentage/);
   await assert.rejects(create({ kind: "fixed", value: 9699 }), /discount/);
@@ -197,4 +219,104 @@ test("private promotions, publication retries, concurrency, stop and regular pri
     (await adminPromotions(sql)).items.find((p) => p.id === codeId).status,
     "ended",
   );
-});
+}
+
+for (const mode of ["sandbox", "live"]) {
+  test(
+    mode +
+      " Stripe coupons and codes support retries and reject cross-mode cleanup",
+    async () => {
+      const live = mode === "live";
+      const coupons = new Map();
+      const codes = [];
+      const stripe = {
+        products: {
+          retrieve: async (id) => ({
+            id,
+            livemode: live,
+            active: true,
+            metadata: { app: "33secrets" },
+          }),
+        },
+        coupons: {
+          retrieve: async (id) => {
+            if (!coupons.has(id))
+              throw new Stripe.errors.StripeInvalidRequestError({
+                code: "resource_missing",
+              });
+            return coupons.get(id);
+          },
+          create: async (params, { idempotencyKey }) => {
+            assert.equal(idempotencyKey, params.id);
+            assert.deepEqual(params.applies_to.products, [
+              "33secrets_unlimited",
+            ]);
+            const saved = { ...params, valid: true, livemode: live };
+            coupons.set(params.id, saved);
+            return saved;
+          },
+          del: async (id) => coupons.delete(id),
+        },
+        promotionCodes: {
+          list: async ({ coupon }) => ({
+            data: codes.filter(
+              (item) => item.active && item.promotion.coupon === coupon,
+            ),
+            has_more: false,
+          }),
+          create: async (params) => {
+            const code = {
+              ...params,
+              id: "promo_fake",
+              active: true,
+              livemode: live,
+            };
+            codes.push(code);
+            return code;
+          },
+          update: async (id, patch) =>
+            Object.assign(
+              codes.find((item) => item.id === id),
+              patch,
+            ),
+        },
+      };
+      const sync = (p) => syncStripePromotion(stripe, p, mode);
+      const automatic = { ...terms, id: "auto", status: "pending" };
+      const offer = {
+        ...automatic,
+        id: "coded",
+        code: "TEST25",
+        kind: "fixed",
+        value: 2500,
+        duration: "forever",
+      };
+      const saleRef = await sync(automatic);
+      assert.equal(saleRef.promotionCode, null);
+      assert.equal(coupons.get(saleRef.coupon).percent_off, 25);
+      const ref = await sync(offer);
+      assert.deepEqual(await sync(offer), ref);
+      assert.equal(codes.length, 1);
+      assert.equal(ref.promotionCode, codes[0].id);
+      const saved = coupons.get(ref.coupon);
+      assert.equal(saved.amount_off, 2500);
+      assert.equal(saved.duration, "forever");
+      assert.equal(saved.currency, "usd");
+      const ending = { ...offer, status: "ending" };
+      saved.livemode = !live;
+      await assert.rejects(sync(ending), /Unrecognized coupon/);
+      saved.livemode = live;
+      codes[0].livemode = !live;
+      await assert.rejects(sync(offer), /Unexpected promotion code/);
+      await assert.rejects(sync(ending), /Unexpected promotion code/);
+      assert.equal(codes[0].active, true);
+      assert.equal(coupons.size, 2);
+      codes[0].livemode = live;
+      assert.equal(await sync(ending), null);
+      assert.equal(await sync(ending), null);
+      assert.equal(codes[0].active, false);
+      assert.equal(coupons.has(ref.coupon), false);
+      assert.equal(coupons.has(saleRef.coupon), true);
+    },
+  );
+}

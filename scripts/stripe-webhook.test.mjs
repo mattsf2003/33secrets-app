@@ -73,7 +73,7 @@ test("signatures cover the raw payload, timestamp and sandbox boundary", async (
   );
 });
 
-test("signed events cannot cross modes, bypass endpoint secrets or activate live processing", async () => {
+test("signed events cannot cross modes or bypass endpoint secrets", async () => {
   const connect = () =>
     assert.fail("invalid events must not open a database or Stripe client");
   const testEvent = invoiceEvent("mode");
@@ -102,9 +102,23 @@ test("signed events cannot cross modes, bypass endpoint secrets or activate live
     ).status,
     400,
   );
-  await assert.rejects(
-    handleWebhook(request({ ...testEvent, livemode: true }), live, connect),
-    /not enabled/,
+  const liveEvent = { ...testEvent, livemode: true };
+  assert.equal(
+    (await handleWebhook(request(liveEvent), config, connect)).status,
+    400,
+  );
+  assert.equal(
+    (
+      await handleWebhook(
+        request({
+          ...liveEvent,
+          data: { object: { ...testEvent.data.object, livemode: false } },
+        }),
+        live,
+        connect,
+      )
+    ).status,
+    400,
   );
 });
 
@@ -121,7 +135,12 @@ test("a valid sandbox signature cannot write to a mismatched catalog", async () 
   );
 });
 
-test("sandbox billing synchronization", async (t) => {
+for (const mode of ["sandbox", "live"])
+  test(mode + " billing synchronization", (t) => webhookTests(t, mode));
+
+async function webhookTests(t, mode) {
+  const live = mode === "live";
+  const sessionId = live ? "cs_live_123" : "cs_test_123";
   const pg = new PGlite();
   t.after(() => pg.close());
   await pg.exec(
@@ -137,13 +156,13 @@ test("sandbox billing synchronization", async (t) => {
     insert into trial_usage(user_id) values ('buyer'),('other');
     insert into advisor_requests(usage_id,request_id,metered,status,expires_at)
     select id,gen_random_uuid(),true,'succeeded',now() from trial_usage where user_id='buyer';
-    insert into stripe_customers(user_id,stripe_customer_id,linked_at) values('buyer','cus_test',now()),('other','cus_other',now());
+    insert into stripe_customers(user_id,stripe_customer_id,linked_at,livemode) values('buyer','cus_test',now(),${live}),('other','cus_other',now(),${live});
     insert into subscription_prices(stripe_price_id,plan_code,amount_cents,livemode,currency,stripe_product_id,archived_at)
-      values ('price_old','monthly',9700,false,'usd','33secrets_unlimited',now());
+      values ('price_old','monthly',9700,${live},'usd','33secrets_unlimited',now());
     insert into subscription_promotions(id,name,scope,kind,value,duration,starts_at,ends_at,status,stripe_coupon_id)
       values (gen_random_uuid(),'Test sale','monthly','fixed',2000,'once',now()-interval '2 days',now()-interval '1 day','ended','coupon_test');
     insert into stripe_checkout_sessions(stripe_customer_id,stripe_session_id,stripe_price_id,promotion_id,amount_cents,return_origin,status)
-      select 'cus_test','cs_test_123','price_old',id,7700,'https://example.com','open' from subscription_promotions;`);
+      select 'cus_test','${sessionId}','price_old',id,7700,'https://example.com','open' from subscription_promotions;`);
   const sqlFor = (client) => {
     const query = async (text, values) =>
       (await client.query(text, values)).rows;
@@ -170,7 +189,7 @@ test("sandbox billing synchronization", async (t) => {
     price: {
       id: "price_old",
       currency: "usd",
-      livemode: false,
+      livemode: live,
       unit_amount: 9700,
       product: "33secrets_unlimited",
     },
@@ -190,7 +209,7 @@ test("sandbox billing synchronization", async (t) => {
     customer: "cus_test",
     parent: { subscription_details: { subscription: "sub_test" } },
     lines: { data: [line] },
-    livemode: false,
+    livemode: live,
     status: "paid",
     amount_remaining: 0,
     amount_paid: 7700,
@@ -203,7 +222,7 @@ test("sandbox billing synchronization", async (t) => {
     id: "sub_test",
     object: "subscription",
     customer: "cus_test",
-    livemode: false,
+    livemode: live,
     status: "active",
     cancel_at_period_end: false,
     cancel_at: null,
@@ -220,14 +239,14 @@ test("sandbox billing synchronization", async (t) => {
     },
   };
   const checkout = {
-    id: "cs_test_123",
+    id: sessionId,
     object: "checkout.session",
     customer: "cus_test",
     subscription: "sub_test",
     mode: "subscription",
     status: "complete",
     client_reference_id: attempt.id,
-    livemode: false,
+    livemode: live,
     amount_total: 7700,
     currency: "usd",
   };
@@ -244,10 +263,14 @@ test("sandbox billing synchronization", async (t) => {
   const send = async (body) =>
     assert.equal(
       (
-        await handleWebhook(request(body), config, async () => ({
-          ...db,
-          stripe,
-        }))
+        await handleWebhook(
+          request({ ...body, livemode: live }),
+          { ...config, mode },
+          async () => ({
+            ...db,
+            stripe,
+          }),
+        )
       ).status,
       200,
     );
@@ -255,6 +278,22 @@ test("sandbox billing synchronization", async (t) => {
   const record = () => one("select * from subscriptions");
   const update = (name) =>
     send(event("customer.subscription.updated", sub, name));
+  await t.test(
+    "a customer from the opposite mode cannot be reconciled",
+    async () => {
+      await sql.query(
+        "UPDATE stripe_customers SET livemode=$1 where user_id='buyer'",
+        [!live],
+      );
+      await assert.rejects(send(invoiceEvent("crossCustomer")));
+      assert.equal(reads, 0);
+      assert.equal((await usage()).access, "trial");
+      await sql.query(
+        "UPDATE stripe_customers SET livemode=$1 where user_id='buyer'",
+        [live],
+      );
+    },
+  );
   await t.test(
     "foreign customers and unrelated invoices are ignored",
     async () => {
@@ -284,7 +323,11 @@ test("sandbox billing synchronization", async (t) => {
         [invoice, "total", 12],
         [line.period, "end", now + 5],
         [item.price, "product", "foreign"],
-        [sub, "livemode", true],
+        [sub, "livemode", !live],
+        [item.price, "livemode", !live],
+        [checkout, "livemode", !live],
+        [invoice, "livemode", !live],
+        [checkout, "id", "cs_test_other"],
       ]) {
         const old = obj[key];
         obj[key] = value;
@@ -341,7 +384,8 @@ test("sandbox billing synchronization", async (t) => {
       );
       assert.ok(receipt.processed_at);
       assert.equal(receipt.last_error_code, null);
-      assert.equal(receipt.attempts, 7);
+      assert.equal(receipt.livemode, live);
+      assert.equal(receipt.attempts, 11);
       assert.equal((await usage()).access, "paid");
       assert.equal((await usage("other")).access, "trial");
       const completed = event("checkout.session.completed", checkout, "done");
@@ -488,4 +532,4 @@ test("sandbox billing synchronization", async (t) => {
       assert.equal(receipts.processed, 2);
     },
   );
-});
+}

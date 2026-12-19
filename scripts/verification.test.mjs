@@ -191,6 +191,21 @@ test("account destinations preserve only known local routes, with no checkout ID
     accountDestination(params("plan=annual"), false),
     "/#plans-annual",
   );
+  assert.equal(
+    accountDestination(params("checkout=cs_live_ABC123"), false),
+    "/checkout?session_id=cs_live_ABC123",
+  );
+  assert.equal(
+    verificationCallback(params("checkout=cs_live_ABC123")),
+    "/login?verification=complete",
+  );
+  for (const id of [
+    "cs_live_",
+    "cs_unknown_ABC",
+    "cs_live_abc/other",
+    "cs_live_" + "a".repeat(250),
+  ])
+    assert.equal(accountDestination(params("checkout=" + id), false), "/");
   assert.equal(accountDestination(params("from=admin"), true), "/admin");
   assert.equal(
     accountDestination(params("from=admin&plan=//example.com"), false),

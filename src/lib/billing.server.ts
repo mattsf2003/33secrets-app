@@ -32,6 +32,12 @@ export async function requireBillingCustomer(purpose: "checkout" | "portal") {
   const sql = await getSql();
   const config = await requireBillingConfig(sql);
   const stripe = stripeClient(config.key);
-  const customerId = await resolveBillingCustomer(sql, stripe, user, purpose);
-  return { userId: user.id, customerId, stripe };
+  const customerId = await resolveBillingCustomer(
+    sql,
+    stripe,
+    user,
+    purpose,
+    config.mode,
+  );
+  return { userId: user.id, customerId, stripe, mode: config.mode };
 }

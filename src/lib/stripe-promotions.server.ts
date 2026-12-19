@@ -1,10 +1,32 @@
 import Stripe from "stripe";
 import { ensureProduct, productId } from "./stripe-pricing.server.ts";
+import { stripeLive, type StripeMode } from "./stripe-config.server.ts";
 import type { Promotion } from "./promotions.ts";
+
+function verifyCode(
+  item: Stripe.PromotionCode,
+  p: Promotion,
+  live: boolean,
+  couponId: string,
+) {
+  const coupon = item.promotion?.coupon;
+  if (
+    item.livemode !== live ||
+    item.metadata?.campaign !== p.id ||
+    item.metadata?.app !== "33secrets" ||
+    (typeof coupon === "string" ? coupon : coupon?.id) !== couponId
+  )
+    throw new Error("Unexpected promotion code");
+}
 
 // The deterministic coupon ID lets retries recover even after Stripe's
 // idempotency window or a local commit failure.
-export async function syncStripePromotion(stripe: Stripe, p: Promotion) {
+export async function syncStripePromotion(
+  stripe: Stripe,
+  p: Promotion,
+  mode: StripeMode,
+) {
+  const live = stripeLive(mode);
   const id = "33s_" + p.id;
   const metadata = {
     app: "33secrets",
@@ -12,7 +34,7 @@ export async function syncStripePromotion(stripe: Stripe, p: Promotion) {
     scope: p.scope,
     starts_at: String(p.startsAt),
   };
-  await ensureProduct(stripe, false);
+  await ensureProduct(stripe, false, live);
   const coupon = await stripe.coupons.retrieve(id).catch((error) => {
     if (
       error instanceof Stripe.errors.StripeInvalidRequestError &&
@@ -23,7 +45,8 @@ export async function syncStripePromotion(stripe: Stripe, p: Promotion) {
   });
   if (
     coupon &&
-    (coupon.livemode ||
+    (coupon.id !== id ||
+      coupon.livemode !== live ||
       coupon.metadata?.campaign !== p.id ||
       coupon.metadata?.app !== "33secrets")
   )
@@ -35,9 +58,9 @@ export async function syncStripePromotion(stripe: Stripe, p: Promotion) {
         active: true,
         limit: 100,
       });
+      if (active.has_more) throw new Error("Unexpected promotion codes");
+      for (const item of active.data) verifyCode(item, p, live, id);
       for (const item of active.data) {
-        if (item.livemode || item.metadata?.campaign !== p.id)
-          throw new Error("Unexpected promotion code");
         await stripe.promotionCodes.update(item.id, { active: false });
       }
       await stripe.coupons.del(id);
@@ -63,7 +86,9 @@ export async function syncStripePromotion(stripe: Stripe, p: Promotion) {
       { idempotencyKey: id },
     ));
   if (
-    saved.livemode ||
+    saved.id !== id ||
+    saved.livemode !== live ||
+    saved.metadata?.app !== "33secrets" ||
     !saved.valid ||
     saved.duration !== p.duration ||
     saved.redeem_by !== p.endsAt ||
@@ -90,10 +115,9 @@ export async function syncStripePromotion(stripe: Stripe, p: Promotion) {
       },
       { idempotencyKey: id + "_code" },
     ));
+  verifyCode(item, p, live, id);
   if (
-    item.livemode ||
     !item.active ||
-    item.metadata?.campaign !== p.id ||
     item.code.toUpperCase() !== p.code ||
     item.expires_at !== p.endsAt
   )

@@ -36,12 +36,12 @@ async function handle({ request }: { request: Request }) {
     if (request.method === "GET") {
       const user = await requireVerifiedEmail();
       const sql = await getSql();
-      await requireBillingConfig(sql);
-      return reply(await billingSummary(sql, user.id));
+      const { mode } = await requireBillingConfig(sql);
+      return reply(await billingSummary(sql, user.id, mode));
     }
-    const { stripe, customerId } = await requireBillingCustomer("portal");
+    const { stripe, customerId, mode } = await requireBillingCustomer("portal");
     return reply({
-      url: await createPortalSession(stripe, customerId, url.origin),
+      url: await createPortalSession(stripe, customerId, url.origin, mode),
     });
   } catch (error) {
     if (error instanceof EmailVerificationRequired)

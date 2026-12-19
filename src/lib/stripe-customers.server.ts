@@ -1,7 +1,11 @@
 import type Stripe from "stripe";
 import type { VerifiedUser } from "./auth/verify.server";
 import type { Query } from "./pricing.server";
-import { productId } from "./stripe-pricing.server.ts";
+import {
+  productId,
+  stripeLive,
+  type StripeMode,
+} from "./stripe-config.server.ts";
 
 type Link = {
   billing_id: string;
@@ -33,7 +37,7 @@ function verify(
 ) {
   if (
     customer.deleted ||
-    customer.livemode ||
+    customer.livemode !== link.livemode ||
     customer.metadata.app !== "33secrets" ||
     customer.metadata.billing_id !== link.billing_id ||
     (link.stripe_customer_id && link.stripe_customer_id !== customer.id)
@@ -43,21 +47,25 @@ function verify(
 }
 
 // Check the configured key against this database's catalog before sending
-// any account data to Stripe. The product name alone is shared by sandboxes.
-async function verifySandbox(sql: Query, stripe: Stripe) {
+// any account data to Stripe. Products can have the same ID in different accounts.
+async function verifyCatalogAccount(sql: Query, stripe: Stripe, live: boolean) {
   const [price] = await sql.query<{ id: string }>(
     `SELECT v.stripe_price_id AS id FROM subscription_plans p
        JOIN subscription_prices v ON v.stripe_price_id=p.current_price_id
-      WHERE NOT v.livemode AND v.stripe_product_id=$1 AND v.archived_at IS NULL
+      WHERE v.livemode=$2 AND v.stripe_product_id=$1 AND v.archived_at IS NULL
       LIMIT 1`,
-    [productId],
+    [productId, live],
   );
   if (!price)
-    throw new BillingCustomerError("Sandbox pricing is not configured.");
+    throw new BillingCustomerError("Stripe pricing is not configured.");
   const remote = await stripe.prices.retrieve(price.id);
-  if (remote.livemode || remote.id !== price.id || remote.product !== productId)
+  if (
+    remote.livemode !== live ||
+    remote.id !== price.id ||
+    remote.product !== productId
+  )
     throw new BillingCustomerError(
-      "Stripe sandbox does not match the catalog.",
+      "Stripe account does not match the catalog.",
     );
 }
 
@@ -91,24 +99,27 @@ export async function resolveBillingCustomer(
   stripe: Stripe,
   user: VerifiedUser,
   purpose: "checkout" | "portal",
+  mode: StripeMode,
 ) {
   try {
+    const live = stripeLive(mode);
     let link = await readLink(sql, user.id);
+    if (link && link.livemode !== live) throw new BillingCustomerError();
     if (purpose === "portal" && !link?.stripe_customer_id)
       throw new BillingCustomerError("No billing account is linked.");
     if (!link?.stripe_customer_id) {
-      await verifySandbox(sql, stripe);
+      await verifyCatalogAccount(sql, stripe, live);
       if (!link) {
         await sql.query(
-          `INSERT INTO stripe_customers (user_id, pending_email)
-           SELECT id,email FROM "user" WHERE id=$1
+          `INSERT INTO stripe_customers (user_id, pending_email, livemode)
+           SELECT id,email,$2 FROM "user" WHERE id=$1
            ON CONFLICT (user_id) DO NOTHING`,
-          [user.id],
+          [user.id, live],
         );
         link = await readLink(sql, user.id);
       }
     }
-    if (!link || link.livemode) throw new BillingCustomerError();
+    if (!link || link.livemode !== live) throw new BillingCustomerError();
     if (link.stripe_customer_id) {
       return verify(
         await stripe.customers.retrieve(link.stripe_customer_id),
@@ -118,16 +129,16 @@ export async function resolveBillingCustomer(
     const id = await provision(stripe, link);
     const linked = await sql.query(
       `UPDATE stripe_customers SET stripe_customer_id=$1, pending_email=NULL, linked_at=now()
-       WHERE user_id=$2 AND billing_id=$3 AND NOT livemode AND stripe_customer_id IS NULL
+       WHERE user_id=$2 AND billing_id=$3 AND livemode=$4 AND stripe_customer_id IS NULL
        RETURNING stripe_customer_id`,
-      [id, user.id, link.billing_id],
+      [id, user.id, link.billing_id, live],
     );
     // Another checkout can finish while Stripe is processing this one.
-    if (
-      !linked.length &&
-      (await readLink(sql, user.id))?.stripe_customer_id !== id
-    )
-      throw new BillingCustomerError("Billing account needs review.");
+    if (!linked.length) {
+      const existing = await readLink(sql, user.id);
+      if (existing?.stripe_customer_id !== id || existing.livemode !== live)
+        throw new BillingCustomerError("Billing account needs review.");
+    }
     return id;
   } catch (error) {
     if (error instanceof BillingCustomerError) throw error;

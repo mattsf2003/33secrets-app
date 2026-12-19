@@ -1,3 +1,4 @@
+import { matchesStripeMode, type StripeMode } from "./stripe-config.server.ts";
 import { z } from "zod";
 import {
   planCodes,
@@ -55,7 +56,7 @@ export async function adminPromotions(sql: Query) {
   const items =
     await sql.query<Promotion>(`select ${columns} from subscription_promotions
  order by (status in ('pending','ending') or (status='published' and ends_at>now())) desc, created_at desc`);
-  return { pricing: catalog.pricing, items };
+  return { pricing: catalog.pricing, items, live: catalog.prices.monthly.live };
 }
 
 export function validDiscount(p: Terms, pricing: Pricing) {
@@ -82,6 +83,7 @@ export async function reservePromotion(
   sql: Query,
   input: Create,
   actor: string,
+  mode: StripeMode,
   now = nowSeconds(),
 ) {
   const start = input.startsAt ?? now;
@@ -102,8 +104,8 @@ export async function reservePromotion(
   );
   await requireAdmin(sql, actor);
   const catalog = await getPricing(sql);
-  if (!catalog || catalog.prices.monthly.live)
-    throw new PromotionError("Set up sandbox pricing first.");
+  if (!catalog || !matchesStripeMode(mode, catalog.prices.monthly.live))
+    throw new PromotionError("Set up Stripe pricing first.");
   if (!validDiscount({ ...input, startsAt: start }, catalog.pricing))
     throw new PromotionError(
       "The discount must save at least one cent and leave at least $0.50 on each eligible plan.",

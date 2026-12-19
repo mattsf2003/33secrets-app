@@ -1,4 +1,5 @@
 import Stripe from "stripe";
+import { checkoutIdPattern } from "./checkout.ts";
 import type { Query } from "./pricing.server.ts";
 
 export const productId = "33secrets_unlimited";
@@ -22,7 +23,7 @@ export function stripeCredentials(env: Env = process.env): {
     throw new StripeConfigError("Set STRIPE_MODE to sandbox or live.");
   const key = env.STRIPE_SECRET_KEY?.trim() ?? "";
   const publishableKey = env.VITE_STRIPE_PUBLISHABLE_KEY?.trim() ?? "";
-  const prefix = mode === "live" ? "live" : "test";
+  const prefix = stripeLive(mode) ? "live" : "test";
   if (
     /^sk_(test|live)_\w+$/.exec(key)?.[1] !== prefix ||
     /^pk_(test|live)_\w+$/.exec(publishableKey)?.[1] !== prefix
@@ -39,15 +40,22 @@ export function stripeConfig(env: Env = process.env) {
   return { ...credentials, webhookSecret };
 }
 
-export function matchesStripeMode(mode: StripeMode, livemode: unknown) {
-  return livemode === (mode === "live");
+// Never treat an absent or unknown mode as a sandbox selection.
+export function stripeLive(mode: StripeMode) {
+  if (mode === "live") return true;
+  if (mode === "sandbox") return false;
+  throw new StripeConfigError("Invalid Stripe mode.");
 }
 
-// Step 10A validates both modes. Keep live operations closed until the
-// checkout, portal and subscription synchronization paths support them.
-export function requireRuntimeMode(mode: StripeMode) {
-  if (mode !== "sandbox")
-    throw new StripeConfigError("Live Stripe billing is not enabled yet.");
+export function matchesStripeMode(mode: StripeMode, livemode: unknown) {
+  return livemode === stripeLive(mode);
+}
+
+export function matchesCheckoutId(mode: StripeMode, id: string) {
+  return (
+    checkoutIdPattern.test(id) &&
+    matchesStripeMode(mode, id.startsWith("cs_live_"))
+  );
 }
 
 export function stripeClient(key: string) {
@@ -64,7 +72,7 @@ export async function checkStripeCatalog(
   const [row] = await sql.query<{ matches: boolean | null }>(
     `SELECT bool_and(livemode=$1 AND stripe_product_id=$2) AS matches
      FROM subscription_prices`,
-    [mode === "live", productId],
+    [stripeLive(mode), productId],
   );
   if (row?.matches !== true && !(initializing && row?.matches === null))
     throw new StripeConfigError("Stripe catalog mismatch or missing prices.");
@@ -74,7 +82,6 @@ export async function checkStripeCatalog(
 // available even if billing is not configured.
 export async function requireBillingConfig(sql: Query, env: Env = process.env) {
   const config = stripeConfig(env);
-  requireRuntimeMode(config.mode);
   await checkStripeCatalog(sql, config.mode);
   return config;
 }

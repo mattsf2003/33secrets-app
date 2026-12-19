@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { billingReviewError } from "@/lib/billing-review";
 import { adminReply, adminRequest } from "@/lib/auth/admin-request.server";
 import { withTransaction } from "@/lib/db";
 import { planCodes } from "@/lib/pricing";
@@ -24,8 +25,16 @@ function handle({ request }: { request: Request }) {
     try {
       config = await requireBillingConfig(sql);
     } catch {
-      return adminReply({ error: "Billing is temporarily unavailable." }, 503);
+      return adminReply(
+        {
+          error:
+            "Billing is temporarily unavailable. Check the Stripe settings and price catalog.",
+        },
+        503,
+      );
     }
+    const reviewError = billingReviewError(request, config.mode === "live");
+    if (reviewError) return adminReply({ error: reviewError }, 409);
     if (request.method === "GET") {
       const data = await adminPricing(sql);
       return data ? adminReply(data) : unavailable();
@@ -69,7 +78,7 @@ function handle({ request }: { request: Request }) {
       return adminReply(
         {
           error:
-            "Stripe couldn’t confirm these prices. Published pricing is unchanged. Check the sandbox connection and retry.",
+            "Stripe couldn’t confirm these prices. Published pricing is unchanged. Check the Stripe connection and retry.",
         },
         502,
       );
@@ -95,7 +104,7 @@ function handle({ request }: { request: Request }) {
     }
     let archivePending = false;
     try {
-      await retirePrices(stripe, sql);
+      await retirePrices(stripe, sql, config.mode);
     } catch {
       archivePending = true;
     }

@@ -11,6 +11,12 @@ import {
   type Pricing,
 } from "@/lib/pricing";
 import type { adminPricing } from "@/lib/pricing.server";
+import { BillingEnvironment, LiveBillingReview } from "./billing-review";
+import {
+  pricingReview,
+  reviewHeader,
+  reviewedMode,
+} from "@/lib/billing-review";
 import { PlanOptions } from "./plan-options";
 
 type Catalog = NonNullable<Awaited<ReturnType<typeof adminPricing>>>;
@@ -107,6 +113,7 @@ function PricingEditor({
   const [selected, setSelected] = useState<PlanCode>("annual");
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
+  const [pending, setPending] = useState<Pricing>();
   const [saving, setSaving] = useState(false);
   const monthly = parsePrice(amounts.monthly);
   const annual = parsePrice(amounts.annual);
@@ -136,16 +143,25 @@ function PricingEditor({
     if (!stale) setError("");
     clearNotice();
   }
-  async function save(event: FormEvent<HTMLFormElement>) {
+  function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!draft || saving || stale || (!changed && !archivePending)) return;
+    if (catalog.live) setPending(draft);
+    else void publish(draft);
+  }
+  async function publish(next: Pricing) {
+    if (saving || stale) return;
+    setPending(undefined);
     setSaving(true);
     edited();
     try {
       const response = await protectedFetch(endpoint, {
         method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ revision, ...draft }),
+        headers: {
+          "content-type": "application/json",
+          [reviewHeader]: reviewedMode(catalog.live),
+        },
+        body: JSON.stringify({ revision, ...next }),
       });
       const data = await response.json();
       if (!response.ok) {
@@ -156,7 +172,16 @@ function PricingEditor({
         );
         return;
       }
-      onPublish(data, data.archivePending ? "" : "Pricing saved");
+      onPublish(
+        data,
+        data.archivePending
+          ? ""
+          : !changed
+            ? "Old prices archived."
+            : catalog.live
+              ? "Live pricing published."
+              : "Sandbox pricing saved.",
+      );
     } catch {
       setError(
         "Couldn’t confirm the change. Reload pricing to check the published amounts.",
@@ -169,6 +194,14 @@ function PricingEditor({
 
   return (
     <>
+      <BillingEnvironment live={catalog.live} />
+      {pending && (
+        <LiveBillingReview
+          review={pricingReview(pricing, pending)}
+          cancel={() => setPending(undefined)}
+          confirm={() => void publish(pending)}
+        />
+      )}
       <div className="grid items-start gap-6 md:grid-cols-[1.25fr_1fr]">
         <form
           onSubmit={save}
@@ -177,9 +210,6 @@ function PricingEditor({
           <div className="p-5 sm:p-7">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-xl font-semibold">Subscription pricing</h2>
-              <span className="rounded-md border border-gold/30 px-2 py-1 text-xs text-gold-light">
-                Stripe {catalog.live ? "live" : "sandbox"}
-              </span>
             </div>
             <p className="mt-2 text-sm leading-relaxed text-muted">
               Set the full amount billed in USD. Changes apply to new

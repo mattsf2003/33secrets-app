@@ -1,3 +1,5 @@
+import { checkoutIdPattern } from "../checkout.ts";
+
 // Only these destinations can survive the sign-in or verification flow.
 // Keep Stripe session IDs and promotion codes out of outgoing email.
 export function verificationCallback(search: URLSearchParams) {
@@ -12,7 +14,7 @@ export function verificationCallback(search: URLSearchParams) {
 export function accountDestination(search: URLSearchParams, admin: boolean) {
   if (admin && search.get("from") === "admin") return "/admin";
   const checkout = search.get("checkout");
-  if (checkout && /^cs_test_[a-zA-Z0-9]+$/.test(checkout))
+  if (checkout && checkoutIdPattern.test(checkout))
     return "/checkout?session_id=" + checkout;
   const plan = search.get("plan");
   return plan === "monthly" || plan === "annual" ? "/#plans-" + plan : "/";

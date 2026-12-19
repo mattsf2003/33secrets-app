@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { billingReviewError } from "@/lib/billing-review";
 import { adminReply, adminRequest } from "@/lib/auth/admin-request.server";
 import { withTransaction } from "@/lib/db";
 import {
@@ -18,8 +19,16 @@ function handle({ request }: { request: Request }) {
     try {
       config = await requireBillingConfig(sql);
     } catch {
-      return adminReply({ error: "Billing is temporarily unavailable." }, 503);
+      return adminReply(
+        {
+          error:
+            "Billing is temporarily unavailable. Check the Stripe settings and price catalog.",
+        },
+        503,
+      );
     }
+    const reviewError = billingReviewError(request, config.mode === "live");
+    if (reviewError) return adminReply({ error: reviewError }, 409);
     try {
       if (request.method === "POST") {
         const parsed = promotionRequest.safeParse(
@@ -34,7 +43,7 @@ function handle({ request }: { request: Request }) {
         const id =
           data.action === "create"
             ? await withTransaction((tx) =>
-                reservePromotion(tx, data, actor.id),
+                reservePromotion(tx, data, actor.id, config.mode),
               )
             : data.id;
         if (data.action === "end")
@@ -42,7 +51,7 @@ function handle({ request }: { request: Request }) {
         try {
           await withTransaction((tx) =>
             syncPromotion(tx, id, actor.id, (p) =>
-              syncStripePromotion(stripeClient(config.key), p),
+              syncStripePromotion(stripeClient(config.key), p, config.mode),
             ),
           );
         } catch (error) {
@@ -50,7 +59,7 @@ function handle({ request }: { request: Request }) {
           return adminReply(
             {
               error:
-                "Stripe couldn’t sync this offer. It’s hidden from customers. Check the sandbox connection and any duplicate Stripe codes, then retry or end the offer.",
+                "Stripe couldn’t sync this offer. It’s hidden from customers. Check the Stripe connection and any duplicate Stripe codes, then retry or end the offer.",
               ...(await adminPromotions(sql)),
             },
             502,

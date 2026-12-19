@@ -1,9 +1,19 @@
 import type Stripe from "stripe";
 import { z } from "zod";
-import { displayedTerms, type CheckoutState } from "./checkout.ts";
+import {
+  checkoutIdPattern,
+  displayedTerms,
+  type CheckoutState,
+} from "./checkout.ts";
 import { nowSeconds, promoCode, resolveCatalog } from "./promotions.server.ts";
 import type { Query } from "./pricing.server.ts";
-import { productId } from "./stripe-pricing.server.ts";
+import {
+  productId,
+  stripeLive,
+  matchesStripeMode,
+  matchesCheckoutId,
+  type StripeMode,
+} from "./stripe-config.server.ts";
 
 export const checkoutRequest = z.discriminatedUnion("action", [
   z
@@ -17,10 +27,7 @@ export const checkoutRequest = z.discriminatedUnion("action", [
   z
     .object({
       action: z.literal("status"),
-      sessionId: z
-        .string()
-        .regex(/^cs_test_[a-zA-Z0-9]+$/)
-        .max(255),
+      sessionId: z.string().regex(checkoutIdPattern),
     })
     .strict(),
 ]);
@@ -39,11 +46,11 @@ type Attempt = {
 
 export class CheckoutError extends Error {}
 const changed =
-  "This offer has changed. Review the current prices before continuing.";
+  "This offer has changed. Please review the updated prices before continuing.";
 const subscribed =
-  "This account already has a subscription or a payment in progress.";
+  "You already have a subscription or a payment in progress. Check Manage billing in your account.";
 const unavailable =
-  "Checkout is unavailable. Return to the advisor and try again.";
+  "This checkout is unavailable. Check your account before starting another payment.";
 const retry = "Another checkout is starting. Please try again in a moment.";
 
 export async function checkAccount(sql: Query, userId: string) {
@@ -59,7 +66,11 @@ export async function checkAccount(sql: Query, userId: string) {
   if (blocked.length) throw new CheckoutError(subscribed);
 }
 
-async function checkSubscriptions(stripe: Stripe, customer: string) {
+async function checkSubscriptions(
+  stripe: Stripe,
+  customer: string,
+  mode: StripeMode,
+) {
   // Stripe can know about a subscription before its webhook arrives.
   for await (const sub of stripe.subscriptions.list({
     customer,
@@ -67,23 +78,27 @@ async function checkSubscriptions(stripe: Stripe, customer: string) {
     limit: 100,
   })) {
     if (
-      sub.livemode ||
+      !matchesStripeMode(mode, sub.livemode) ||
       !["canceled", "incomplete_expired"].includes(sub.status)
     )
       throw new CheckoutError(subscribed);
   }
 }
 
-export async function checkoutOffer(sql: Query, input: Start) {
+export async function checkoutOffer(
+  sql: Query,
+  input: Start,
+  mode: StripeMode,
+) {
   const { quote, selected, catalog } = await resolveCatalog(sql, input.code);
   const { plan } = input;
   const price = catalog.prices[plan];
   const promotion = selected[plan];
   if (
     !quote[plan] ||
-    price.live ||
+    !matchesStripeMode(mode, price.live) ||
     price.product !== productId ||
-    displayedTerms(quote, plan) !== input.terms ||
+    displayedTerms({ ...quote, live: price.live }, plan) !== input.terms ||
     (input.code && promotion?.code !== input.code)
   )
     throw new CheckoutError(changed);
@@ -94,9 +109,10 @@ export async function checkoutOffer(sql: Query, input: Start) {
   };
 }
 
-function checkedSession(session: Session, attempt: Attempt) {
+function checkedSession(session: Session, attempt: Attempt, mode: StripeMode) {
   if (
-    session.livemode ||
+    !matchesStripeMode(mode, session.livemode) ||
+    !matchesCheckoutId(mode, session.id) ||
     session.customer !== attempt.stripe_customer_id ||
     session.client_reference_id !== attempt.id ||
     session.mode !== "subscription" ||
@@ -127,8 +143,9 @@ export async function startCheckout(
   customer: string,
   input: Start,
   origin: string,
+  mode: StripeMode,
 ) {
-  const { price, promotion, amount } = await checkoutOffer(sql, input);
+  const { price, promotion, amount } = await checkoutOffer(sql, input, mode);
   const promoId = promotion?.id ?? null;
   for (let pass = 0; pass < 3; pass++) {
     const [current] = await sql.query<Attempt>(
@@ -143,9 +160,12 @@ export async function startCheckout(
       current.amount_cents === amount &&
       current.return_origin === origin;
     if (current?.stripe_session_id) {
+      if (!matchesCheckoutId(mode, current.stripe_session_id))
+        throw new CheckoutError(unavailable);
       const existing = checkedSession(
         await stripe.checkout.sessions.retrieve(current.stripe_session_id),
         current,
+        mode,
       );
       if (existing.status === "complete") {
         await finish(sql, current.id, "complete");
@@ -153,11 +173,15 @@ export async function startCheckout(
       }
       if (existing.status === "open") {
         if (same) {
-          await checkSubscriptions(stripe, customer);
+          await checkSubscriptions(stripe, customer, mode);
           return existing.id;
         }
         // A different plan must invalidate the form in any other tab first.
-        const expired = await stripe.checkout.sessions.expire(existing.id);
+        const expired = checkedSession(
+          await stripe.checkout.sessions.expire(existing.id),
+          current,
+          mode,
+        );
         if (expired.status !== "expired") throw new CheckoutError(retry);
       }
       await finish(sql, current.id, "expired");
@@ -223,7 +247,7 @@ export async function startCheckout(
     try {
       // Check after claiming the slot. A different tab can finish paying
       // between our initial read and the insert.
-      await checkSubscriptions(stripe, customer);
+      await checkSubscriptions(stripe, customer, mode);
       session = await stripe.checkout.sessions.create(params, {
         idempotencyKey: "33secrets_checkout_" + attempt.id,
       });
@@ -242,7 +266,7 @@ export async function startCheckout(
         );
       throw error;
     }
-    checkedSession(session, attempt);
+    checkedSession(session, attempt, mode);
     if (session.status !== "open") throw new CheckoutError(unavailable);
     const saved = await sql.query(
       `UPDATE stripe_checkout_sessions SET stripe_session_id=$2,status='open'
@@ -260,7 +284,9 @@ export async function checkoutStatus(
   stripe: Stripe,
   userId: string,
   sessionId: string,
+  mode: StripeMode,
 ): Promise<CheckoutState> {
+  if (!matchesCheckoutId(mode, sessionId)) throw new CheckoutError(unavailable);
   const [attempt] = await sql.query<
     Attempt & {
       plan: CheckoutState["plan"];
@@ -274,14 +300,15 @@ export async function checkoutStatus(
  JOIN stripe_customers c ON a.stripe_customer_id=c.stripe_customer_id
  JOIN subscription_prices v ON v.stripe_price_id=a.stripe_price_id
  LEFT JOIN subscription_promotions p ON p.id=a.promotion_id
- WHERE c.user_id=$1 AND a.stripe_session_id=$2 AND NOT c.livemode AND NOT v.livemode`,
-    [userId, sessionId],
+ WHERE c.user_id=$1 AND a.stripe_session_id=$2 AND c.livemode=$3 AND v.livemode=$3`,
+    [userId, sessionId, stripeLive(mode)],
   );
   if (!attempt)
     throw new CheckoutError("This checkout is unavailable for this account.");
   const session = checkedSession(
     await stripe.checkout.sessions.retrieve(sessionId),
     attempt,
+    mode,
   );
   const status = session.status as CheckoutState["status"];
   if (status !== "open" && status !== "complete" && status !== "expired")
@@ -290,6 +317,7 @@ export async function checkoutStatus(
   if (status === "open" && !session.client_secret)
     throw new CheckoutError(unavailable);
   let membership: CheckoutState["membership"];
+  let paymentFailed = false;
   if (status === "complete") {
     const subscription =
       typeof session.subscription === "string"
@@ -297,23 +325,38 @@ export async function checkoutStatus(
         : session.subscription?.id;
     const [record] = await sql.query<{ active: boolean; status: string }>(
       `SELECT paid_until > now() AS active, status FROM subscriptions
-        WHERE stripe_subscription_id=$1 AND stripe_customer_id=$2`,
-      [subscription ?? null, attempt.stripe_customer_id],
+        WHERE stripe_subscription_id=$1 AND stripe_customer_id=$2 AND stripe_price_id=$3`,
+      [
+        subscription ?? null,
+        attempt.stripe_customer_id,
+        attempt.stripe_price_id,
+      ],
     );
-    membership = record?.active
-      ? "active"
-      : record &&
-          [
-            "canceled",
-            "incomplete_expired",
-            "unpaid",
-            "paused",
-            "past_due",
-          ].includes(record.status)
-        ? "inactive"
-        : "pending";
+    if (record?.active) membership = "active";
+    else if (record?.status === "paused") membership = "paused";
+    else if (record?.status === "unpaid" || record?.status === "past_due")
+      membership = "overdue";
+    else if (
+      record?.status === "canceled" ||
+      record?.status === "incomplete_expired"
+    )
+      membership = "inactive";
+    else membership = "pending";
+
+    // An unpaid session alone can still settle. Only report a failure for
+    // this verified checkout after its signed failure event was processed.
+    if (!record?.active && session.payment_status === "unpaid") {
+      const [failed] = await sql.query(
+        `SELECT 1 FROM stripe_events WHERE object_id=$1 AND livemode=$2
+          AND event_type='checkout.session.async_payment_failed'
+          AND processed_at IS NOT NULL LIMIT 1`,
+        [sessionId, stripeLive(mode)],
+      );
+      paymentFailed = Boolean(failed);
+    }
   }
   return {
+    live: session.livemode,
     plan: attempt.plan,
     amount: attempt.amount_cents,
     renewal:
@@ -322,6 +365,7 @@ export async function checkoutStatus(
     status,
     paid: status === "complete" && session.payment_status === "paid",
     membership,
+    paymentFailed,
     ...(status === "open" ? { clientSecret: session.client_secret! } : {}),
   };
 }

@@ -42,7 +42,13 @@ async function handle({ request }: { request: Request }) {
     const stripe = stripeClient(config.key);
     const data = parsed.data;
     if (data.action === "status") {
-      const state = await checkoutStatus(sql, stripe, user.id, data.sessionId);
+      const state = await checkoutStatus(
+        sql,
+        stripe,
+        user.id,
+        data.sessionId,
+        config.mode,
+      );
       // Use the same server-validated pair, even after a deployment change.
       return reply(
         state.status === "open"
@@ -52,14 +58,22 @@ async function handle({ request }: { request: Request }) {
     }
     await checkAccount(sql, user.id);
     // A forged selection or stale paywall must not create a Stripe customer.
-    await checkoutOffer(sql, data);
+    await checkoutOffer(sql, data, config.mode);
     const customer = await resolveBillingCustomer(
       sql,
       stripe,
       user,
       "checkout",
+      config.mode,
     );
-    const sessionId = await startCheckout(sql, stripe, customer, data, origin);
+    const sessionId = await startCheckout(
+      sql,
+      stripe,
+      customer,
+      data,
+      origin,
+      config.mode,
+    );
     return reply({ sessionId });
   } catch (error) {
     if (error instanceof EmailVerificationRequired)

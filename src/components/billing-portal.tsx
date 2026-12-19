@@ -5,23 +5,11 @@ import type { BillingSummary } from "@/lib/stripe-portal.server";
 
 const endpoint = "/api/billing/portal";
 
-function membershipText(summary: BillingSummary) {
-  if (!summary.plan) return "View your billing history and payment methods.";
-  const title = summary.plan === "monthly" ? "Monthly" : "Annual";
-  const date = summary.endsAt ?? summary.renewsAt;
-  if (summary.status === "active" && date) {
-    const day = new Date(date * 1000).toLocaleDateString(undefined, {
-      dateStyle: "long",
-    });
-    return title + (summary.endsAt ? " · Ends " : " · Renews ") + day;
-  }
-  if (summary.status === "past_due" || summary.status === "unpaid")
-    return title + " · Payment overdue. Review your payment method in Stripe.";
-  if (summary.status === "canceled" || summary.status === "incomplete_expired")
-    return title + " · Ended";
-  if (summary.status === "paused") return title + " · Paused";
-  return title + " · Payment pending";
-}
+import {
+  billingLabels,
+  membershipText,
+  portalUnavailable,
+} from "@/lib/billing-messages";
 
 // Opening the menu never creates a Stripe session.
 export function BillingPortal({ beforeLeave }: { beforeLeave?: () => void }) {
@@ -91,8 +79,7 @@ export function BillingPortal({ beforeLeave }: { beforeLeave?: () => void }) {
       beforeLeave?.();
       window.location.assign(url);
     } catch {
-      if (!controller.signal.aborted)
-        setError("Couldn’t open Stripe. Please try again.");
+      if (!controller.signal.aborted) setError(portalUnavailable);
     } finally {
       opening.current = null;
       setBusy(false);
@@ -117,7 +104,11 @@ export function BillingPortal({ beforeLeave }: { beforeLeave?: () => void }) {
       }
     >
       <CreditCard aria-hidden="true" className="size-4" />
-      {busy ? "Opening Stripe…" : "Manage billing"}
+      {busy
+        ? "Opening Stripe…"
+        : menu && !summary.live
+          ? "Manage billing (sandbox)"
+          : "Manage billing"}
       <ExternalLink aria-hidden="true" className="size-3.5" />
     </button>
   );
@@ -140,7 +131,7 @@ export function BillingPortal({ beforeLeave }: { beforeLeave?: () => void }) {
       {action}
       {message}
       <p className="mt-3 text-center text-xs text-muted">
-        Opens the Stripe sandbox
+        {billingLabels(summary.live).portal}
       </p>
     </section>
   );

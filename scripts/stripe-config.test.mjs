@@ -95,9 +95,13 @@ test("Stripe object flags must be explicit booleans matching the configured mode
   }
 });
 
-test("invalid configuration and live runtime stop before accessing the database", async () => {
+test("invalid settings in either mode stop before accessing the database", async () => {
   const sql = { query: () => assert.fail("unexpected SQL") };
-  for (const env of [{}, live, { ...sandbox, STRIPE_WEBHOOK_SECRET: "" }])
+  for (const env of [
+    {},
+    { ...live, STRIPE_WEBHOOK_SECRET: undefined },
+    { ...sandbox, STRIPE_WEBHOOK_SECRET: "" },
+  ])
     await assert.rejects(requireBillingConfig(sql, env), StripeConfigError);
 });
 
@@ -133,6 +137,10 @@ test("catalog validation blocks missing, foreign and mixed price history before 
   await assert.rejects(requireBillingConfig(sql, sandbox), /catalog mismatch/);
   await db.exec("update subscription_prices set livemode=true");
   await checkStripeCatalog(sql, "live");
+  assert.equal(
+    (await requireBillingConfig(sql, { ...live, VERCEL_ENV: "preview" })).mode,
+    "live",
+  );
   await assert.rejects(requireBillingConfig(sql, sandbox), /catalog mismatch/);
   await db.exec(
     "update subscription_prices set stripe_product_id='another_product'",

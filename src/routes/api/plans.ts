@@ -1,4 +1,4 @@
-import { requireBillingConfig } from "@/lib/stripe-config.server";
+import { requireBillingConfig, stripeLive } from "@/lib/stripe-config.server";
 import { createFileRoute } from "@tanstack/react-router";
 import { getSql } from "@/lib/db";
 import { getQuote, promoCode } from "@/lib/promotions.server";
@@ -23,8 +23,11 @@ async function handle({ request }: { request: Request }) {
   }
   try {
     const sql = await getSql();
-    await requireBillingConfig(sql);
-    return Response.json(await getQuote(sql, code), { headers });
+    const { mode } = await requireBillingConfig(sql);
+    return Response.json(
+      { ...(await getQuote(sql, code)), live: stripeLive(mode) },
+      { headers },
+    );
   } catch {
     return Response.json(
       { error: "Pricing unavailable." },
