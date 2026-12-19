@@ -185,9 +185,44 @@ test("scheduled cancellation shows the earlier of paid coverage and cancellation
     });
   }
 });
+test("a scheduled end awaiting Stripe confirmation is not a payment request", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: renewal * 1000 });
+  for (const plan of ["monthly", "annual"]) {
+    const expiring = { ...active, plan, endsAt: renewal, paidUntil: null };
+    assert.deepEqual(membershipMessage(expiring), {
+      title: "Updating membership status…",
+    });
+    assert.match(
+      membershipMessage({ ...expiring, status: "canceled" }).title,
+      /Membership ended/,
+    );
+    for (const status of ["past_due", "unpaid"]) {
+      assert.match(membershipMessage({ ...expiring, status }).title, /overdue/);
+    }
+    assert.match(
+      membershipMessage({ ...expiring, status: "paused" }).title,
+      /paused/,
+    );
+  }
+});
+
+test("pending payments keep their message before a cancellation or without one", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: renewal * 1000 - 1 });
+  for (const override of [
+    { endsAt: renewal },
+    { endsAt: null },
+    { status: "incomplete", endsAt: renewal - 1 },
+  ]) {
+    assert.match(
+      membershipMessage({ ...active, ...override, paidUntil: null }).title,
+      /Awaiting payment confirmation/,
+    );
+  }
+});
+
 test("membership status distinguishes pending, overdue and former customers", () => {
   assert.match(
-    membershipMessage({ ...active, endsAt: renewal, paidUntil: null }).title,
+    membershipMessage({ ...active, paidUntil: null }).title,
     /Awaiting payment/,
   );
   assert.match(

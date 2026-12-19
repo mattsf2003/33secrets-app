@@ -4,6 +4,7 @@ import type { BillingSummary } from "./stripe-portal.server.ts";
 export const billingEndpoint = "/api/billing/portal";
 const pollMs = 60_000;
 const webhookDelayMs = 4_000;
+const cancellationCheckOffsetsMs = [0, 4_000, 10_000, 20_000, 30_000];
 
 // Only the account page watches for changes. The advisor menu just needs to
 // know whether the customer has a portal link when the menu opens.
@@ -16,6 +17,7 @@ export function watchBillingSummary(
   let request: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let deadline = Infinity;
+  let cancellationAt = Infinity;
   let retriedDeadline = Infinity;
   let retryAt = Infinity;
   let returning =
@@ -27,11 +29,17 @@ export function watchBillingSummary(
     const now = Date.now();
     // Re-evaluate distant (including annual) deadlines on each poll instead
     // of passing a potentially overflowing delay to the browser.
-    const next = Math.min(
+    let next = Math.min(
       now + pollMs,
       deadline > now ? deadline : Infinity,
       retryAt,
     );
+    // Use absolute offsets so slow reads and returning tabs skip missed checks
+    // instead of replaying them or restarting the retry window.
+    const offset = cancellationCheckOffsetsMs.find(
+      (ms) => cancellationAt + ms > now,
+    );
+    if (offset !== undefined) next = Math.min(next, cancellationAt + offset);
     timer = setTimeout(refresh, Math.max(0, next - now));
   }
 
@@ -48,36 +56,40 @@ export function watchBillingSummary(
         signal: controller.signal,
       });
       if (response.status === 401 || response.status === 403) {
+        deadline = cancellationAt = retryAt = Infinity;
+        returning = false;
         if (!stopped) failed(true);
         return;
       }
       if (!response.ok) throw new Error("Billing unavailable");
       const data: BillingSummary = await response.json();
       if (stopped) return;
-      deadline =
-        data.status === "active"
-          ? Math.min(
-              data.endsAt ?? Infinity,
-              data.renewsAt ?? Infinity,
-              data.paidUntil ?? Infinity,
-            ) * 1000
-          : Infinity;
+      if (data.status === "active") {
+        cancellationAt = (data.endsAt ?? Infinity) * 1000;
+        deadline =
+          Math.min(data.renewsAt ?? Infinity, data.paidUntil ?? Infinity) *
+          1000;
+      } else {
+        cancellationAt = deadline = Infinity;
+      }
       receive(data);
     } catch {
       if (!stopped) failed(false);
     } finally {
       clearTimeout(timeout);
       request = undefined;
-      // A portal redirect or period boundary can precede the webhook. Allow
-      // one extra read per boundary, then fall back to the normal interval.
-      if (
+      // Expiration checks cover any overlapping portal/period follow-up.
+      const now = Date.now();
+      if (cancellationAt <= now) {
+        retryAt = Infinity;
+      } else if (
         returning ||
-        (deadline <= Date.now() && deadline !== retriedDeadline)
+        (deadline <= now && deadline !== retriedDeadline)
       ) {
-        returning = false;
-        if (deadline <= Date.now()) retriedDeadline = deadline;
-        retryAt = Date.now() + webhookDelayMs;
+        if (deadline <= now) retriedDeadline = deadline;
+        retryAt = now + webhookDelayMs;
       }
+      returning = false;
       schedule();
     }
   }

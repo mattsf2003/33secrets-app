@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { watchBillingSummary } from "../src/lib/billing-refresh.ts";
+import { membershipMessage } from "../src/lib/billing-messages.ts";
 
 const now = 1800000000;
 const active = {
@@ -164,10 +165,10 @@ for (const key of ["endsAt", "renewsAt", "paidUntil"]) {
   );
 }
 
-test("a stale period gets a bounded webhook retry, then regular polling", async (t) => {
+test("a stale renewal still gets one webhook retry, then regular polling", async (t) => {
   const { tick, count } = setup(t, {
     respond: () =>
-      Response.json({ ...active, endsAt: now + 1, paidUntil: null }),
+      Response.json({ ...active, renewsAt: now + 1, paidUntil: null }),
   });
   await tick(0);
   await tick(1000);
@@ -179,6 +180,131 @@ test("a stale period gets a bounded webhook retry, then regular polling", async 
   await tick(59999);
   assert.equal(count(), 3);
   await tick(1);
+  assert.equal(count(), 4);
+});
+
+const scheduled = {
+  ...active,
+  endsAt: now + 1,
+  renewsAt: now + 1,
+  paidUntil: now + 1,
+};
+const syncing = { ...scheduled, paidUntil: null };
+const ended = { ...syncing, status: "canceled" };
+
+for (const [delay, checks] of [
+  [0, [0]],
+  [8, [0, 4, 10]],
+  [11, [0, 4, 10, 20]],
+  [28, [0, 4, 10, 20, 30]],
+  [45, [0, 4, 10, 20, 30, 90]],
+]) {
+  test(`cancellation confirmed after ${delay}s stops expiration checks`, async (t) => {
+    const reads = [];
+    const { tick, results } = setup(t, {
+      respond: () => {
+        const elapsed = Date.now() / 1000 - scheduled.endsAt;
+        reads.push(elapsed);
+        return Response.json(
+          elapsed < 0 ? scheduled : elapsed < delay ? syncing : ended,
+        );
+      },
+    });
+    await tick(0);
+    assert.equal(
+      membershipMessage(results.at(-1)).title,
+      "Cancellation scheduled.",
+    );
+    for (let second = 0; second <= checks.at(-1); second++) {
+      await tick(1000);
+      const message = membershipMessage(results.at(-1));
+      if (second < checks.at(-1)) {
+        assert.deepEqual(message, { title: "Updating membership status…" });
+      } else {
+        assert.match(message.title, /Membership ended/);
+      }
+    }
+    await tick(59999);
+    assert.deepEqual(reads, [-1, ...checks]);
+    await tick(1);
+    assert.equal(reads.at(-1), checks.at(-1) + 60);
+  });
+}
+
+test("missing cancellation webhook falls back to minute polling without restarting", async (t) => {
+  const { tick, count, results } = setup(t, {
+    search: "?billing=return",
+    respond: () => Response.json(syncing),
+  });
+  await tick(0);
+  for (const ms of [1000, 4000, 6000, 10000, 10000, 60000, 60000]) {
+    const before = count();
+    await tick(ms - 1);
+    assert.equal(count(), before);
+    await tick(1);
+    assert.equal(count(), before + 1);
+  }
+  assert.equal(
+    membershipMessage(results.at(-1)).title,
+    "Updating membership status…",
+  );
+});
+
+test("reactivation or renewal replaces the old cancellation schedule", async (t) => {
+  let summary = syncing;
+  const { tick, count, results } = setup(t, {
+    respond: () => Response.json(summary),
+  });
+  await tick(0);
+  await tick(1000);
+  summary = active;
+  await tick(4000);
+  assert.match(membershipMessage(results.at(-1)).timing, /^Renews /);
+  await tick(59999);
+  assert.equal(count(), 3);
+  await tick(1);
+  assert.equal(count(), 4);
+});
+
+test("returning to the account skips missed retries and keeps the original cutoff", async (t) => {
+  let summary = syncing;
+  const { tick, count, results, visibility } = setup(t, {
+    respond: () => Response.json(summary),
+  });
+  await tick(0);
+  await tick(1000);
+  visibility(true);
+  await tick(17000);
+  assert.equal(count(), 2);
+  visibility(false);
+  window.dispatchEvent(new Event("focus"));
+  await tick(2999);
+  assert.equal(count(), 3);
+  summary = ended;
+  await tick(1);
+  assert.equal(count(), 4);
+  assert.deepEqual(results.at(-1), ended);
+  await tick(10000);
+  assert.equal(count(), 4);
+});
+
+test("a failed expiration read recovers on the next check and stops on access denial", async (t) => {
+  let response = () => Response.json(scheduled);
+  const { tick, errors, results, count } = setup(t, {
+    respond: () => response(),
+  });
+  await tick(0);
+  response = () => new Response(null, { status: 503 });
+  await tick(1000);
+  assert.deepEqual(errors, [false]);
+  assert.deepEqual(results.at(-1), scheduled);
+  response = () => Response.json(syncing);
+  await tick(4000);
+  assert.deepEqual(results.at(-1), syncing);
+  response = () => new Response(null, { status: 403 });
+  await tick(6000);
+  assert.deepEqual(errors, [false, true]);
+  await tick(20000);
   assert.equal(count(), 4);
 });
 

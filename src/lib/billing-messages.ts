@@ -94,6 +94,15 @@ export function membershipMessage(summary: BillingSummary): {
         "Membership ended. You can still view your billing history and invoices.",
     };
   if (status === "paused") return { title: "Membership paused." };
+  // Paid coverage can expire before Stripe confirms a scheduled cancellation.
+  // Only a confirmed status above should say that the membership has ended.
+  if (
+    status === "active" &&
+    paidUntil === null &&
+    endsAt !== null &&
+    endsAt * 1000 <= Date.now()
+  )
+    return { title: "Updating membership status…" };
   if (status === "active" && paidUntil) {
     if (endsAt)
       return {
