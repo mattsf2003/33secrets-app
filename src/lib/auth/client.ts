@@ -1,6 +1,7 @@
 import { createAuthClient } from "better-auth/react";
 import { inferAdditionalFields } from "better-auth/client/plugins";
 import type { auth } from "./server";
+import { clearAccountDrafts } from "../history-import";
 
 export const authEnabled = import.meta.env.VITE_AUTH_ENABLED !== "false";
 export const authClient = createAuthClient({
@@ -19,6 +20,7 @@ export async function signOut() {
   try {
     const result = await authClient.signOut();
     if (result.error) throw new Error("Sign-out failed");
+    try { clearAccountDrafts(); } catch { /* Session storage may be blocked. */ }
     window.location.replace("/");
   } catch (error) {
     signingOut = false;

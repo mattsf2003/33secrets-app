@@ -1,5 +1,5 @@
 import type { Attachment } from "@/lib/attachments";
-import { EMPTY_MEMORY, type MemoryProfile } from "@/lib/memory";
+import { EMPTY_MEMORY, type MemoryProfile } from "./memory.ts";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -14,6 +14,7 @@ export type ChatMessage = {
   attachmentName?: string;
   images?: string[];
   files?: Attachment[];
+  pendingAssets?: { thread: string; ids: string[] };
   feedback?: "up" | "down";
   error?: boolean;
 };
@@ -74,10 +75,12 @@ function sanitizeFiles(value: unknown): Attachment[] | undefined {
         id: row.id,
         name: row.name.slice(0, 180),
         kind: row.kind,
-        preview: typeof row.preview === "string" && row.preview.startsWith("data:image/") ? row.preview : undefined,
+        preview: typeof row.preview === "string" && row.preview.startsWith("data:image/") ? row.preview
+          : typeof row.image === "string" && row.image.startsWith("data:image/") ? row.image : frames?.[0],
         image: typeof row.image === "string" && row.image.startsWith("data:image/") ? row.image : undefined,
         text: typeof row.text === "string" ? row.text.slice(0, 20000) : undefined,
         frames: frames?.length ? frames : undefined,
+        frameTimes: Array.isArray(row.frameTimes) ? row.frameTimes.filter(Number.isFinite).slice(0, 8) : undefined,
         durationSec: typeof row.durationSec === "number" ? row.durationSec : undefined,
       },
     ];
@@ -136,7 +139,7 @@ function sanitizeThreads(value: unknown): Thread[] {
               content: row.content,
               createdAt: typeof row.createdAt === "number" ? row.createdAt : Date.now(),
               attachmentName: typeof row.attachmentName === "string" ? row.attachmentName : undefined,
-              images: images.length ? images : undefined,
+              images: images.length ? images : files?.flatMap(file => file.image ? [file.image] : []),
               files,
               feedback: row.feedback === "up" || row.feedback === "down" ? row.feedback : undefined,
               error: row.error === true ? true : undefined,
@@ -157,11 +160,23 @@ function sanitizeThreads(value: unknown): Thread[] {
 }
 
 function slimForStorage(threads: Thread[]): Thread[] {
-  const withoutFrames = threads.map((thread) => ({
+  const compact = threads.map((thread) => ({
     ...thread,
     messages: thread.messages.map((message) => ({
       ...message,
-      files: message.files?.map((file) => ({ ...file, frames: undefined })),
+      images: message.files?.some(file => file.image) ? undefined : message.images,
+      files: message.files?.map(file => ({
+        ...file,
+        preview: file.image || file.frames?.length ? undefined : file.preview,
+      })),
+    })),
+  }));
+  if (JSON.stringify(compact).length < 1_200_000) return compact;
+  const withoutFrames = compact.map((thread) => ({
+    ...thread,
+    messages: thread.messages.map((message) => ({
+      ...message,
+      files: message.files?.map((file) => ({ ...file, preview: file.preview ?? file.frames?.[0], frames: undefined })),
     })),
   }));
   try {
@@ -186,7 +201,7 @@ function slimForStorage(threads: Thread[]): Thread[] {
   }));
 }
 
-function sanitizePersisted(persisted: unknown): Partial<Persisted> {
+export function sanitizePersisted(persisted: unknown): Persisted {
   const row = persisted && typeof persisted === "object" ? (persisted as Partial<Persisted>) : {};
   const engine: EngineId = row.engine === "chatgpt" || row.engine === "gemini" ? row.engine : "grok";
   return {
@@ -228,6 +243,7 @@ function storage() {
       }
     },
     setItem: (name: string, value: string) => {
+      if (name !== "33secrets-ai") return;
       try {
         window.localStorage.setItem(name, value);
       } catch {
@@ -351,7 +367,7 @@ export const useAdvisor = create<AdvisorState>()(
           liveThreads.some((thread) => thread.id === current.activeId) ? current.activeId : (saved.activeId ?? current.activeId);
         return { ...current, ...saved, threads: merged, activeId };
       },
-      partialize: (state) => ({
+      partialize: (state): Partial<Persisted> => ({
         threads: slimForStorage(
           sanitizeThreads(state.threads)
             .map((thread) => ({

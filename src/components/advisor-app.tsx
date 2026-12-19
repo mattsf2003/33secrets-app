@@ -68,6 +68,7 @@ function lastPromptKey() {
 }
 
 function rememberPrompt(threadId: string, message: ChatMessage) {
+  if (useAdvisor.persist.getOptions().name !== "33secrets-ai") return;
   try {
     sessionStorage.setItem(
       lastPromptKey(),
@@ -336,7 +337,7 @@ function PhotoLightbox({ src, onClose }: { src: string; onClose: () => void }) {
   );
 }
 
-export function AdvisorApp() {
+export function AdvisorApp({ retrySync, pauseRefresh }: { retrySync?: () => void; pauseRefresh?: { current: boolean } } = {}) {
   const currentUser = useCurrentUser();
   const threads = useAdvisor((state) => (Array.isArray(state.threads) ? state.threads : EMPTY_THREADS));
   const activeId = useAdvisor((state) => state.activeId ?? null);
@@ -377,6 +378,12 @@ export function AdvisorApp() {
   const [attachOpen, setAttachOpen] = useState(false);
   const [attachPos, setAttachPos] = useState({ left: 12, bottom: 88 });
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const interacting = pending || !!editing || memoryOpen || renameOpen || deleteOpen || !!photoPreview;
+  useEffect(() => {
+    if (!pauseRefresh) return;
+    pauseRefresh.current = interacting;
+    return () => { pauseRefresh.current = false; };
+  }, [interacting, pauseRefresh]);
   const [limitNote, setLimitNote] = useState("");
 
   const cameraRef = useRef<HTMLInputElement>(null);
@@ -442,6 +449,7 @@ export function AdvisorApp() {
 
   useEffect(() => {
     if (window.innerWidth >= 768) setRailOpen(true);
+    if (useAdvisor.persist.getOptions().name !== "33secrets-ai") return;
     const timer = window.setTimeout(() => {
       try {
         const raw = sessionStorage.getItem(lastPromptKey());
@@ -572,6 +580,10 @@ export function AdvisorApp() {
     const revising = options.mode === "revise";
     const index = revising ? thread.messages.findIndex(item => item.id === stored.id) : thread.messages.length;
     if (index < 0) return;
+    if (revising && thread.messages[index].pendingAssets) {
+      toast("Wait for the attachments to finish loading before retrying.");
+      return;
+    }
     const source = options.length === "auto" ? undefined : thread.messages[index + 1];
     if (options.length !== "auto") {
       if (!source || source.role !== "assistant" || source.error || source.id !== options.answerId ||
@@ -778,6 +790,10 @@ export function AdvisorApp() {
   }
 
   function beginEdit(message: ChatMessage) {
+    if (message.pendingAssets) {
+      toast("Wait for the attachments to finish loading before editing.");
+      return;
+    }
     if (pending) return;
     setHoldId(null);
     setEditing({
@@ -1074,6 +1090,12 @@ export function AdvisorApp() {
           </div>
           <div className="gold-rule" />
         </header>
+        {retrySync && (
+          <div role="alert" className="border-b border-gold/30 bg-surface px-4 py-2 text-center text-sm text-muted">
+            Sync interrupted. Keep this tab open to save your changes.{" "}
+            <button className="font-semibold text-gold-light underline" onClick={retrySync}>Retry</button>
+          </div>
+        )}
 
         <div className="scroll-thin min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
           <div className="message-pad mx-auto flex min-h-full w-full max-w-3xl flex-col py-6">
@@ -1155,6 +1177,7 @@ export function AdvisorApp() {
                           }}
                           onPointerDown={(event) => armHold(message.id, event)}
                         >
+                          {message.pendingAssets && <p className="text-sm text-muted">{retrySync ? "Attachments unavailable. Retry sync to load them." : "Loading attachments…"}</p>}
                           <AttachmentStrip
                             items={message.files?.length ? message.files : filesFromLegacy(message.id, message.images)}
                             onPreview={setPhotoPreview}
@@ -1525,7 +1548,9 @@ export function AdvisorApp() {
       )}
       {deleteOpen && active && (
         <Modal title="Delete this chat?" onClose={() => setDeleteOpen(false)}>
-          <p className="text-sm text-pretty text-muted">The thread goes. Saved facts in the memory vault stay.</p>
+          <p className="text-sm text-pretty text-muted">
+            {currentUser ? "This deletes the chat and its attachments across your devices." : "This deletes the chat and its attachments on this browser."} Saved facts in the memory vault stay.
+          </p>
           <div className="mt-4 flex justify-end gap-2">
             <button type="button" className="h-11 rounded-full px-4 text-sm text-muted" onClick={() => setDeleteOpen(false)}>
               Keep it

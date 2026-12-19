@@ -16,6 +16,7 @@ import { Route as ForgotPasswordRouteImport } from './routes/forgot-password'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
+import { Route as ApiHistoryRouteImport } from './routes/api/history'
 import { Route as ApiPlansRouteImport } from './routes/api/plans'
 import { Route as ApiTrialRouteImport } from './routes/api/trial'
 import { Route as ApiAdminPricingRouteImport } from './routes/api/admin/pricing'
@@ -60,6 +61,11 @@ const ResetPasswordRoute = ResetPasswordRouteImport.update({
 const ApiHealthRoute = ApiHealthRouteImport.update({
   id: '/api/health',
   path: '/api/health',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiHistoryRoute = ApiHistoryRouteImport.update({
+  id: '/api/history',
+  path: '/api/history',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiPlansRoute = ApiPlansRouteImport.update({
@@ -121,6 +127,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/reset-password': typeof ResetPasswordRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/history': typeof ApiHistoryRoute
   '/api/plans': typeof ApiPlansRoute
   '/api/trial': typeof ApiTrialRoute
   '/api/admin/pricing': typeof ApiAdminPricingRoute
@@ -140,6 +147,7 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/reset-password': typeof ResetPasswordRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/history': typeof ApiHistoryRoute
   '/api/plans': typeof ApiPlansRoute
   '/api/trial': typeof ApiTrialRoute
   '/api/admin/pricing': typeof ApiAdminPricingRoute
@@ -160,6 +168,7 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/reset-password': typeof ResetPasswordRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/history': typeof ApiHistoryRoute
   '/api/plans': typeof ApiPlansRoute
   '/api/trial': typeof ApiTrialRoute
   '/api/admin/pricing': typeof ApiAdminPricingRoute
@@ -181,6 +190,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/reset-password'
     | '/api/health'
+    | '/api/history'
     | '/api/plans'
     | '/api/trial'
     | '/api/admin/pricing'
@@ -200,6 +210,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/reset-password'
     | '/api/health'
+    | '/api/history'
     | '/api/plans'
     | '/api/trial'
     | '/api/admin/pricing'
@@ -219,6 +230,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/reset-password'
     | '/api/health'
+    | '/api/history'
     | '/api/plans'
     | '/api/trial'
     | '/api/admin/pricing'
@@ -239,6 +251,7 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
   ApiHealthRoute: typeof ApiHealthRoute
+  ApiHistoryRoute: typeof ApiHistoryRoute
   ApiPlansRoute: typeof ApiPlansRoute
   ApiTrialRoute: typeof ApiTrialRoute
   ApiAdminPricingRoute: typeof ApiAdminPricingRoute
@@ -300,6 +313,13 @@ declare module '@tanstack/react-router' {
       path: '/api/health'
       fullPath: '/api/health'
       preLoaderRoute: typeof ApiHealthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/history': {
+      id: '/api/history'
+      path: '/api/history'
+      fullPath: '/api/history'
+      preLoaderRoute: typeof ApiHistoryRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/plans': {
@@ -383,6 +403,7 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   ResetPasswordRoute: ResetPasswordRoute,
   ApiHealthRoute: ApiHealthRoute,
+  ApiHistoryRoute: ApiHistoryRoute,
   ApiPlansRoute: ApiPlansRoute,
   ApiTrialRoute: ApiTrialRoute,
   ApiAdminPricingRoute: ApiAdminPricingRoute,

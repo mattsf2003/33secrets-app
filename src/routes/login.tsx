@@ -10,6 +10,7 @@ import {
   verificationCallback,
 } from "@/lib/auth/verification";
 import { VerifyEmail } from "@/components/verify-email";
+import { claimGuestHistory } from "@/lib/history-import";
 
 export const Route = createFileRoute("/login")({
   component: Login,
@@ -77,6 +78,15 @@ function Login() {
         setBusy(false);
         return;
       }
+      if (register && result.data?.token && fields.has("transferHistory")) {
+        try {
+          await claimGuestHistory(result.data.user.id);
+        } catch {
+          setError("Your account was created. We couldn’t finish transferring your guest history. Keep this browser’s data and return to the advisor to retry.");
+          setBusy(false);
+          return;
+        }
+      }
       if (!result.data?.user.emailVerified) {
         search.delete("error");
         search.set(
@@ -118,6 +128,7 @@ function Login() {
           <p role="status">Checking your session…</p>
         ) : user && !busy ? (
           <>
+            {error && <p role="alert" className="mb-3 text-sm text-red-300">{error}</p>}
             {!user.emailVerified ? (
               <VerifyEmail key={user.id} user={user} search={search} />
             ) : (
@@ -252,6 +263,12 @@ function Login() {
               <p className="-mt-3 text-xs text-muted">
                 Use at least 8 characters.
               </p>
+            )}
+            {register && (
+              <label className="flex items-start gap-3 text-sm text-muted">
+                <input type="checkbox" name="transferHistory" defaultChecked className="mt-1 size-4 shrink-0 accent-gold" />
+                Move guest chats, attachments and saved facts from this browser to my new account. Uncheck on a shared device if they aren’t yours.
+              </label>
             )}
             {error && (
               <p role="alert" className="text-sm text-red-300">
