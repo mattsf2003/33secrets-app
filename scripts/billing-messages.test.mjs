@@ -3,10 +3,11 @@ import { test } from "node:test";
 import {
   billingLabels,
   checkoutMessage,
-  membershipText,
+  membershipMessage,
   paymentTerms,
   unknownPayment,
 } from "../src/lib/billing-messages.ts";
+import { formatBillingDate } from "../src/lib/billing-date.ts";
 import {
   billingReviewError,
   pricingReview,
@@ -115,28 +116,104 @@ test("paywall and checkout show the first payment, actual renewal rate and caden
     "$729.60 due today. Renews automatically at $729.60 per year until canceled.",
   );
 });
-test("membership status distinguishes verified coverage, cancellation, overdue balances and former customers", () => {
-  const active = {
-    plan: "monthly",
-    status: "active",
-    paidUntil: 2000000000,
-    renewsAt: 2000000000,
-  };
-  assert.match(membershipText(active), /Monthly membership · Renews/);
-  assert.match(
-    membershipText({ ...active, endsAt: 2000000000 }),
-    /Cancellation scheduled. Unlimited access until/,
+const seconds = (iso) => Date.parse(iso) / 1000;
+const renewal = seconds("2027-01-19T01:26:07Z");
+const active = {
+  plan: "monthly",
+  status: "active",
+  paidUntil: renewal,
+  renewsAt: renewal,
+  endsAt: null,
+};
+const local = (time, timeZone = "America/New_York") =>
+  formatBillingDate(time, { locale: "en-US", timeZone });
+
+test("the staging renewal falls on different local and UTC dates", () => {
+  assert.equal(local(renewal), "January 18, 2027 at 8:26 PM EST");
+  assert.equal(local(renewal, "UTC"), "January 19, 2027 at 1:26 AM UTC");
+});
+test("midnight and year rollover respect fractional time zone offsets", () => {
+  const midnight = seconds("2026-12-31T18:15:00Z");
+  assert.equal(
+    local(midnight, "Asia/Kathmandu"),
+    "January 1, 2027 at 12:00 AM GMT+5:45",
   );
+  assert.equal(
+    local(midnight, "America/Los_Angeles"),
+    "December 31, 2026 at 10:15 AM PST",
+  );
+});
+test("spring forward skips the missing local hour", () => {
+  assert.equal(
+    local(seconds("2027-03-14T06:59:00Z")),
+    "March 14, 2027 at 1:59 AM EST",
+  );
+  assert.equal(
+    local(seconds("2027-03-14T07:00:00Z")),
+    "March 14, 2027 at 3:00 AM EDT",
+  );
+});
+test("fall back distinguishes the repeated local hour", () => {
+  assert.equal(
+    local(seconds("2027-11-07T05:30:00Z")),
+    "November 7, 2027 at 1:30 AM EDT",
+  );
+  assert.equal(
+    local(seconds("2027-11-07T06:30:00Z")),
+    "November 7, 2027 at 1:30 AM EST",
+  );
+});
+test("monthly and annual renewals show the scheduled date in device time", () => {
+  for (const plan of ["monthly", "annual"]) {
+    assert.deepEqual(
+      membershipMessage({ ...active, plan, paidUntil: renewal + 60 }),
+      {
+        title: plan === "monthly" ? "Monthly membership" : "Annual membership",
+        timing: "Renews " + formatBillingDate(renewal),
+      },
+    );
+  }
+});
+test("scheduled cancellation shows the earlier of paid coverage and cancellation", () => {
+  for (const endsAt of [renewal - 3600, renewal, renewal + 3600]) {
+    assert.deepEqual(membershipMessage({ ...active, endsAt }), {
+      title: "Cancellation scheduled.",
+      timing:
+        "Your unlimited access continues until " +
+        formatBillingDate(Math.min(endsAt, renewal)) +
+        ".",
+    });
+  }
+});
+test("membership status distinguishes pending, overdue and former customers", () => {
   assert.match(
-    membershipText({ ...active, endsAt: 2000000000, paidUntil: null }),
+    membershipMessage({ ...active, endsAt: renewal, paidUntil: null }).title,
     /Awaiting payment/,
   );
-  assert.match(membershipText({ ...active, status: "past_due" }), /overdue/);
   assert.match(
-    membershipText({ ...active, status: "canceled" }),
+    membershipMessage({ ...active, status: "past_due" }).title,
+    /overdue/,
+  );
+  assert.match(
+    membershipMessage({ ...active, status: "canceled" }).title,
     /history and invoices/,
   );
-  assert.match(membershipText({ plan: null }), /billing history/);
+  assert.match(membershipMessage({ plan: null }).title, /billing history/);
+});
+test("undated membership states omit both timing and its local time hint", () => {
+  for (const override of [
+    { plan: null },
+    { renewsAt: null },
+    { paidUntil: null, endsAt: renewal },
+    ...["past_due", "unpaid", "paused", "canceled", "incomplete_expired"].map(
+      (status) => ({ status }),
+    ),
+  ]) {
+    assert.equal(
+      membershipMessage({ ...active, ...override }).timing,
+      undefined,
+    );
+  }
 });
 const pricing = {
   monthly: { amount: 9700, enabled: true },
@@ -170,6 +247,21 @@ const sale = {
   startsAt: null,
   endsAt: 2000000000,
 };
+test("promotion review uses the same local dates for both ends of an offer", () => {
+  const startsAt = renewal - 3600;
+  const review = promotionReview(
+    { ...sale, action: "create", startsAt, endsAt: renewal },
+    [],
+    startsAt - 60,
+  );
+  assert.equal(
+    review.details[2],
+    "Starts " +
+      formatBillingDate(startsAt) +
+      " · Ends " +
+      formatBillingDate(renewal),
+  );
+});
 test("live sale review shows terms and distinguishes immediate and scheduled publication", () => {
   const review = promotionReview({ ...sale, action: "create" }, [], 1800000000);
   assert.equal(review.action, "Start promotion");

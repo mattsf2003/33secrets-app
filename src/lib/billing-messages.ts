@@ -1,4 +1,5 @@
 import { usd, type PlanCode } from "./pricing.ts";
+import { formatBillingDate } from "./billing-date.ts";
 import type { CheckoutState } from "./checkout.ts";
 import type { BillingSummary } from "./stripe-portal.server.ts";
 
@@ -76,27 +77,37 @@ export function checkoutMessage(state: CheckoutState) {
   };
 }
 
-export function membershipText(summary: BillingSummary) {
+export function membershipMessage(summary: BillingSummary): {
+  title: string;
+  timing?: string;
+} {
   const { plan, status, endsAt, renewsAt, paidUntil } = summary;
-  if (!plan) return "View your billing history and payment methods.";
+  if (!plan) return { title: "View your billing history and payment methods." };
   const title = plan === "monthly" ? "Monthly membership" : "Annual membership";
-  const day = (at: number) =>
-    new Date(at * 1000).toLocaleDateString(undefined, { dateStyle: "long" });
   if (status === "past_due" || status === "unpaid")
-    return "Payment overdue. Update your payment method in Manage billing.";
+    return {
+      title: "Payment overdue. Update your payment method in Manage billing.",
+    };
   if (status === "canceled" || status === "incomplete_expired")
-    return "Membership ended. You can still view your billing history and invoices.";
-  if (status === "paused") return "Membership paused.";
+    return {
+      title:
+        "Membership ended. You can still view your billing history and invoices.",
+    };
+  if (status === "paused") return { title: "Membership paused." };
   if (status === "active" && paidUntil) {
     if (endsAt)
-      return (
-        "Cancellation scheduled. Unlimited access until " +
-        day(Math.min(endsAt, paidUntil)) +
-        "."
-      );
-    return renewsAt ? title + " · Renews " + day(renewsAt) : title;
+      return {
+        title: "Cancellation scheduled.",
+        timing:
+          "Your unlimited access continues until " +
+          formatBillingDate(Math.min(endsAt, paidUntil)) +
+          ".",
+      };
+    return renewsAt
+      ? { title, timing: "Renews " + formatBillingDate(renewsAt) }
+      : { title };
   }
-  return title + " · Awaiting payment confirmation";
+  return { title: title + " · Awaiting payment confirmation" };
 }
 
 export const unknownPayment =

@@ -1,4 +1,5 @@
 import { planCodes, usd, type Pricing } from "./pricing.ts";
+import { formatBillingDate } from "./billing-date.ts";
 import { discountLabel, type Promotion, type Terms } from "./promotions.ts";
 
 export type Review = {
@@ -77,15 +78,6 @@ export function promotionReview(
       : scheduled
         ? "Schedule promotion"
         : "Start promotion";
-  const date = (at: number) =>
-    new Date(at * 1000).toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-      timeZoneName: "short",
-    });
   const plan = { both: "Both plans", monthly: "Monthly", annual: "Annual" }[
     offer.scope
   ];
@@ -107,12 +99,12 @@ export function promotionReview(
         " · " +
         (offer.duration === "once" ? "First payment" : "Every payment"),
       (scheduled && offer.startsAt
-        ? "Starts " + date(offer.startsAt)
+        ? "Starts " + formatBillingDate(offer.startsAt)
         : ending
           ? "Original offer"
           : "Starts immediately") +
         " · Ends " +
-        date(offer.endsAt),
+        formatBillingDate(offer.endsAt),
     ],
     effect: ending
       ? "This stops new uses of the offer. Existing members keep their discounts."

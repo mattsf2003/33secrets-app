@@ -4,6 +4,7 @@ import { codePattern, normalizeCode, type Offers } from "@/lib/promotions";
 import { displayedTerms, type BillingQuote } from "@/lib/checkout";
 import { checkoutRequest } from "@/lib/checkout-client";
 import { billingLabels, paymentTerms } from "@/lib/billing-messages";
+import { formatBillingDate } from "@/lib/billing-date";
 import { cn } from "@/lib/cn";
 import {
   annualDetails,
@@ -107,16 +108,11 @@ export function PlanOptions({
                         ? "Renews at " + usd(regular) + " per " + unit
                         : "Discount includes renewals"}
                     </span>
-                    <span className="mt-1 block text-xs leading-relaxed break-words text-gold-light">
-                      {offer.name} · Ends{" "}
-                      {new Date(offer.endsAt * 1000).toLocaleString(undefined, {
-                        month: "short",
-                        day: "numeric",
-                        year: "numeric",
-                        hour: "numeric",
-                        minute: "2-digit",
-                        timeZoneName: "short",
-                      })}
+                    <span className="mt-1 block text-xs leading-relaxed text-pretty text-gold-light [overflow-wrap:anywhere]">
+                      {offer.name}
+                      <span className="block">
+                        Ends {formatBillingDate(offer.endsAt)}
+                      </span>
                     </span>
                   </>
                 ) : (

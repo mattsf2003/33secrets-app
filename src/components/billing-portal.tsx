@@ -7,7 +7,7 @@ const endpoint = "/api/billing/portal";
 
 import {
   billingLabels,
-  membershipText,
+  membershipMessage,
   portalUnavailable,
 } from "@/lib/billing-messages";
 
@@ -124,10 +124,21 @@ export function BillingPortal({ beforeLeave }: { beforeLeave?: () => void }) {
         {message}
       </>
     );
+  const { title, timing } = membershipMessage(summary);
   return (
-    <section className="my-4 rounded-xl border border-gold/30 bg-surface p-4 text-sm">
+    <section className="my-4 min-w-0 rounded-xl border border-gold/30 bg-surface p-4 text-sm">
       <h2 className="font-semibold">Membership</h2>
-      <p className="mt-1 text-muted">{membershipText(summary)}</p>
+      <p className="mt-1 text-muted">{title}</p>
+      {timing && (
+        <>
+          <p className="mt-1 leading-relaxed text-balance [overflow-wrap:anywhere]">
+            {timing}
+          </p>
+          <p className="mt-2 text-xs text-muted">
+            All times are shown in your local time zone.
+          </p>
+        </>
+      )}
       {action}
       {message}
       <p className="mt-3 text-center text-xs text-muted">

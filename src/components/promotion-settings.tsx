@@ -20,6 +20,7 @@ import {
   type Offers,
 } from "@/lib/promotions";
 import { BillingEnvironment, LiveBillingReview } from "./billing-review";
+import { formatBillingDate } from "@/lib/billing-date";
 import {
   promotionReview,
   reviewHeader,
@@ -37,11 +38,6 @@ const primary =
   "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full bg-gold-light px-5 text-sm font-bold text-black disabled:opacity-40";
 const scopes = { both: "Both plans", monthly: "Monthly", annual: "Annual" };
 const now = () => Math.floor(Date.now() / 1000);
-const format = (at: number) =>
-  new Date(at * 1000).toLocaleString(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
 function localDate(date: Date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000)
     .toISOString()
@@ -171,8 +167,11 @@ export function PromotionSettings() {
             · {discountLabel(p)} · {scopes[p.scope]} ·{" "}
             {p.duration === "once" ? "First payment" : "Every payment"}
           </p>
-          <p className="mt-1 text-xs leading-relaxed text-muted">
-            {format(p.startsAt)} – {format(p.endsAt)}
+          <p className="mt-1 text-xs leading-relaxed text-pretty text-muted [overflow-wrap:anywhere]">
+            <span className="block">
+              Starts {formatBillingDate(p.startsAt)}
+            </span>
+            <span className="block">Ends {formatBillingDate(p.endsAt)}</span>
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-4 text-sm">
