@@ -1,3 +1,4 @@
+import { protectedFetch } from "@/lib/auth/session-refresh";
 import { useEffect, useState, type FormEvent } from "react";
 import { Check, History, RotateCcw } from "lucide-react";
 import {
@@ -36,7 +37,7 @@ export function PricingSettings() {
     const controller = new AbortController();
     async function load() {
       try {
-        const response = await fetch(endpoint, {
+        const response = await protectedFetch(endpoint, {
           cache: "no-store",
           signal: controller.signal,
         });
@@ -141,7 +142,7 @@ function PricingEditor({
     setSaving(true);
     edited();
     try {
-      const response = await fetch(endpoint, {
+      const response = await protectedFetch(endpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ revision, ...draft }),

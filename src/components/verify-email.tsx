@@ -1,6 +1,7 @@
 import { MailCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 import { authClient } from "@/lib/auth/client";
+import { requestSessionCheck } from "@/lib/auth/session-refresh";
 import type { AppUser } from "@/lib/auth/use-current-user";
 import {
   accountDestination,
@@ -46,8 +47,13 @@ export function VerifyEmail({
       const { data, error } = await authClient.getSession({
         query: { disableCookieCache: true },
       });
-      if (error) throw new Error();
-      if (data?.user.id !== user.id) return window.location.reload();
+      if (error?.status === 401 || (!error && !data?.user)) {
+        requestSessionCheck();
+        setError("Sign in again to verify your email.");
+        return;
+      }
+      if (error || !data) throw new Error();
+      if (data.user.id !== user.id) return window.location.reload();
       if (data.user.emailVerified) return window.location.replace(destination);
       setError(
         "Your email is still unverified. Open the link in your inbox, then try again.",
@@ -69,10 +75,12 @@ export function VerifyEmail({
         callbackURL: verificationCallback(search),
       });
       if (result.error) {
-        if (
-          result.error.status === 401 ||
-          result.error.code === "EMAIL_ALREADY_VERIFIED"
-        )
+        if (result.error.status === 401) {
+          requestSessionCheck();
+          setError("Sign in again to verify your email.");
+          return;
+        }
+        if (result.error.code === "EMAIL_ALREADY_VERIFIED")
           return window.location.reload();
         if (result.error.status === 429) {
           setSeconds(60);

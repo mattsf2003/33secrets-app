@@ -1,3 +1,4 @@
+import { protectedFetch } from "@/lib/auth/session-refresh";
 import { Check, Minus, Plus, RotateCcw } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import {
@@ -28,7 +29,7 @@ export function ApplicationSettings() {
     const controller = new AbortController();
     async function load() {
       try {
-        const response = await fetch(endpoint, {
+        const response = await protectedFetch(endpoint, {
           cache: "no-store",
           signal: controller.signal,
         });
@@ -60,7 +61,7 @@ export function ApplicationSettings() {
     setSaved(false);
     setError("");
     try {
-      const response = await fetch(endpoint, {
+      const response = await protectedFetch(endpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({

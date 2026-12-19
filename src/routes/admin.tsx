@@ -1,3 +1,4 @@
+import { protectedFetch } from "@/lib/auth/session-refresh";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   ArrowLeft,
@@ -145,7 +146,7 @@ function AccessManager({ currentId }: { currentId: string }) {
     const controller = new AbortController();
     async function load() {
       try {
-        const res = await fetch("/api/admin/roles", {
+        const res = await protectedFetch("/api/admin/roles", {
           signal: controller.signal,
           cache: "no-store",
         });
@@ -183,7 +184,7 @@ function AccessManager({ currentId }: { currentId: string }) {
     setBusy(true);
     setError("");
     try {
-      const response = await fetch("/api/admin/roles", {
+      const response = await protectedFetch("/api/admin/roles", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(change),

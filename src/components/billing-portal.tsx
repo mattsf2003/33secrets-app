@@ -1,3 +1,4 @@
+import { protectedFetch } from "@/lib/auth/session-refresh";
 import { useEffect, useRef, useState } from "react";
 import { CreditCard, ExternalLink } from "lucide-react";
 import type { BillingSummary } from "@/lib/stripe-portal.server";
@@ -35,7 +36,10 @@ export function BillingPortal({ beforeLeave }: { beforeLeave?: () => void }) {
     const { signal } = controller;
     async function load() {
       try {
-        const response = await fetch(endpoint, { cache: "no-store", signal });
+        const response = await protectedFetch(endpoint, {
+          cache: "no-store",
+          signal,
+        });
         if (!response.ok) throw new Error();
         const data = await response.json();
         if (!signal.aborted) {
@@ -70,7 +74,7 @@ export function BillingPortal({ beforeLeave }: { beforeLeave?: () => void }) {
     setBusy(true);
     setError("");
     try {
-      const response = await fetch(endpoint, {
+      const response = await protectedFetch(endpoint, {
         method: "POST",
         cache: "no-store",
         signal: controller.signal,

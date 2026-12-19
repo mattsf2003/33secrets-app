@@ -3,7 +3,7 @@ import { UserButton } from "@/lib/auth/gates";
 import { useCurrentUser } from "@/lib/auth/use-current-user";
 import { authEnabled } from "@/lib/auth/client";
 import { useServerFn } from "@tanstack/react-start";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import {
   ArrowUp,
   Brain,
@@ -964,7 +964,6 @@ export function AdvisorApp() {
 
   return (
     <div className="app-shell flex h-dvh w-full max-w-[100vw] overflow-x-hidden text-fg">
-      <Toaster theme="dark" position="top-center" />
       <Rail
         open={railOpen}
         query={query}

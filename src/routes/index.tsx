@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { AdvisorApp } from "@/components/advisor-app";
+import { rememberSessionExpiry } from "@/lib/auth/client";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { useAdvisor } from "@/lib/store";
 
@@ -16,6 +17,7 @@ function Home() {
     // A session can also change in another tab. Never merge two identities'
     // history or late transcription results in the same live Zustand store.
     if (loadedKey && loadedKey !== storageKey) {
+      if (storageKey === "33secrets-ai") rememberSessionExpiry();
       window.location.reload();
       return;
     }

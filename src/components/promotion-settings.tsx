@@ -1,3 +1,4 @@
+import { protectedFetch } from "@/lib/auth/session-refresh";
 import { useEffect, useState, type FormEvent } from "react";
 import { Plus, Tag, TicketPercent } from "lucide-react";
 import {
@@ -55,7 +56,7 @@ export function PromotionSettings() {
   }, []);
   useEffect(() => {
     const controller = new AbortController();
-    fetch(endpoint, { signal: controller.signal, cache: "no-store" })
+    protectedFetch(endpoint, { signal: controller.signal, cache: "no-store" })
       .then(async (response) => {
         const result = await response.json();
         if (!response.ok) throw new Error();
@@ -84,7 +85,7 @@ export function PromotionSettings() {
     setBusy(true);
     setConfirm("");
     try {
-      const response = await fetch(endpoint, {
+      const response = await protectedFetch(endpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
