@@ -13,9 +13,9 @@ import {
   discountLabel,
   normalizeCode,
   offerFor,
-  phase,
+  promotionTimeline,
   applies,
-  type Promotion,
+  type AdminPromotion,
   type Terms,
   type Offers,
 } from "@/lib/promotions";
@@ -29,7 +29,7 @@ import {
 } from "@/lib/billing-review";
 import { PlanOptions } from "./plan-options";
 
-type Catalog = { live: boolean; items: Promotion[]; pricing: Pricing };
+type Catalog = { live: boolean; items: AdminPromotion[]; pricing: Pricing };
 const endpoint = "/api/admin/promotions";
 const panel = "rounded-2xl border border-white/15 bg-surface";
 const field =
@@ -126,12 +126,11 @@ export function PromotionSettings() {
       setBusy(false);
     }
   }
-  const current =
-    data?.items.filter((p) => !["Expired", "Ended"].includes(phase(p, tick))) ??
-    [];
-  const previous = data?.items.filter((p) => !current.includes(p)) ?? [];
-  function item(p: Promotion) {
-    const label = phase(p, tick);
+  const rows =
+    data?.items.map((p) => ({ p, ...promotionTimeline(p, tick) })) ?? [];
+  const current = rows.filter((row) => !row.past);
+  const previous = rows.filter((row) => row.past);
+  function item({ p, label, dates, past }: (typeof rows)[number]) {
     const pending = p.status === "ending" || label === "Sync pending";
     const Icon = p.code ? TicketPercent : Tag;
     return (
@@ -144,15 +143,17 @@ export function PromotionSettings() {
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <Icon className="size-4 shrink-0 text-gold-light" />
-            <h3 className="font-semibold break-all">{p.name}</h3>
+            <h3 className="font-semibold [overflow-wrap:anywhere]">{p.name}</h3>
             <span
               className={
                 "rounded-full px-2.5 py-1 text-xs font-medium " +
                 (label === "Active"
                   ? "bg-emerald-400/10 text-emerald-300"
-                  : pending
-                    ? "bg-red-400/10 text-red-200"
-                    : "bg-white/10 text-muted")
+                  : label === "Ended early"
+                    ? "bg-gold/10 text-gold-light"
+                    : pending
+                      ? "bg-red-400/10 text-red-200"
+                      : "bg-white/10 text-muted")
               }
             >
               {label}
@@ -167,51 +168,55 @@ export function PromotionSettings() {
             · {discountLabel(p)} · {scopes[p.scope]} ·{" "}
             {p.duration === "once" ? "First payment" : "Every payment"}
           </p>
-          <p className="mt-1 text-xs leading-relaxed text-pretty text-muted [overflow-wrap:anywhere]">
-            <span className="block">
-              Starts {formatBillingDate(p.startsAt)}
-            </span>
-            <span className="block">Ends {formatBillingDate(p.endsAt)}</span>
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-4 text-sm">
-          {pending && (
-            <button
-              className="min-h-10 text-gold-light"
-              disabled={busy}
-              onClick={() => submit({ action: "retry", id: p.id })}
-            >
-              Retry sync
-            </button>
-          )}
-          {["Scheduled", "Active", "Sync pending"].includes(label) &&
-            (confirm === p.id ? (
-              <>
-                <button
-                  className="min-h-10 text-red-300"
-                  disabled={busy}
-                  onClick={() => submit({ action: "end", id: p.id })}
-                >
-                  Confirm end
-                </button>
-                <button disabled={busy} onClick={() => setConfirm("")}>
-                  Cancel
-                </button>
-              </>
-            ) : (
-              <button
-                className="min-h-10 text-muted hover:text-white"
-                disabled={busy}
-                onClick={() =>
-                  data?.live
-                    ? submit({ action: "end", id: p.id })
-                    : setConfirm(p.id)
-                }
-              >
-                End early
-              </button>
+          <dl className="mt-2 space-y-1 text-xs leading-relaxed text-muted [overflow-wrap:anywhere]">
+            {dates.map((date) => (
+              <div key={date.label} className="flex flex-wrap gap-x-1">
+                <dt>{date.label}</dt>
+                <dd>{formatBillingDate(date.at)}</dd>
+              </div>
             ))}
+          </dl>
         </div>
+        {!past && (
+          <div className="flex flex-wrap items-center gap-4 text-sm">
+            {pending && (
+              <button
+                className="min-h-10 text-gold-light"
+                disabled={busy}
+                onClick={() => submit({ action: "retry", id: p.id })}
+              >
+                Retry sync
+              </button>
+            )}
+            {["Scheduled", "Active", "Sync pending"].includes(label) &&
+              (confirm === p.id ? (
+                <>
+                  <button
+                    className="min-h-10 text-red-300"
+                    disabled={busy}
+                    onClick={() => submit({ action: "end", id: p.id })}
+                  >
+                    Confirm end
+                  </button>
+                  <button disabled={busy} onClick={() => setConfirm("")}>
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <button
+                  className="min-h-10 text-muted hover:text-white"
+                  disabled={busy}
+                  onClick={() =>
+                    data?.live
+                      ? submit({ action: "end", id: p.id })
+                      : setConfirm(p.id)
+                  }
+                >
+                  End early
+                </button>
+              ))}
+          </div>
+        )}
       </article>
     );
   }

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { publishPricing } from "../src/lib/pricing.server.ts";
+import { promotionTimeline } from "../src/lib/promotions.ts";
 import {
   adminPromotions,
   checkPromotionPrices,
@@ -46,6 +47,85 @@ const coded = {
   promotionCode: "internal-promo",
 };
 const plans = { monthly: 9700, annual: 91200 };
+test("a published offer progresses through scheduled, active and naturally expired dates", () => {
+  const scheduled = promotionTimeline(sale, now - 1);
+  assert.equal(scheduled.label, "Scheduled");
+  assert.equal(scheduled.past, false);
+  assert.deepEqual(
+    scheduled.dates.map((d) => d.label),
+    ["Starts", "Ends"],
+  );
+  const current = promotionTimeline(sale, now);
+  assert.equal(current.label, "Active");
+  assert.deepEqual(
+    current.dates.map((d) => d.label),
+    ["Started", "Ends"],
+  );
+  const expired = promotionTimeline(sale, sale.endsAt);
+  assert.equal(expired.label, "Expired");
+  assert.equal(expired.past, true);
+  assert.deepEqual(expired.dates, [
+    { label: "Started", at: now },
+    { label: "Expired", at: sale.endsAt },
+  ]);
+});
+
+test("history keeps the early stop and original deadline distinct, even after that deadline", () => {
+  const stoppedAt = now + 300.75;
+  const ended = { ...sale, status: "ended", stoppedAt };
+  const history = promotionTimeline(ended, sale.endsAt + 1);
+  assert.equal(history.label, "Ended early");
+  assert.equal(history.past, true);
+  assert.deepEqual(history.dates, [
+    { label: "Started", at: now },
+    { label: "Ended", at: stoppedAt },
+    { label: "Originally scheduled to end", at: sale.endsAt },
+  ]);
+  assert.equal(
+    promotionTimeline({ ...ended, stoppedAt: sale.endsAt }, sale.endsAt).label,
+    "Expired",
+  );
+});
+
+test("cancellation before the scheduled start never claims the offer ran", () => {
+  const history = promotionTimeline(
+    { ...sale, status: "ended", stoppedAt: now - 60 },
+    now + 500,
+  );
+  assert.equal(history.label, "Canceled before start");
+  assert.equal(history.past, true);
+  assert.deepEqual(history.dates, [
+    { label: "Canceled", at: now - 60 },
+    { label: "Scheduled start", at: now },
+    { label: "Scheduled end", at: sale.endsAt },
+  ]);
+});
+
+test("a missing historical stop time is not invented from the schedule", () => {
+  const history = promotionTimeline(
+    { ...sale, status: "ended", stoppedAt: null },
+    now,
+  );
+  assert.equal(history.label, "Ended");
+  assert.deepEqual(
+    history.dates.map((d) => d.label),
+    ["Scheduled start", "Scheduled end"],
+  );
+});
+
+test("publication and cleanup failures stay available for retry", () => {
+  const pending = promotionTimeline({ ...sale, status: "pending" }, now);
+  assert.equal(pending.past, false);
+  assert.equal(pending.label, "Sync pending");
+  const cleanup = promotionTimeline(
+    { ...sale, status: "ending", stoppedAt: now + 10 },
+    sale.endsAt + 10,
+  );
+  assert.equal(cleanup.past, false);
+  assert.equal(cleanup.label, "Cleanup pending");
+  assert.deepEqual(cleanup.dates[0], { label: "Stop requested", at: now + 10 });
+});
+
 test("automatic sale starts inclusively, ends exclusively, and never leaks code or Stripe references", () => {
   const quote = (at) => resolveOffers(plans, [sale, coded], null, at).quote;
   assert.equal(quote(now - 1).offers, undefined);
@@ -86,6 +166,7 @@ test("only valid create fields and normalized promo codes", () => {
   assert.equal(promotionRequest.parse(create).code, "BLACK-FRIDAY");
   for (const change of [
     { code: "?" },
+    { stoppedAt: now },
     { coupon: "fake" },
     { scope: "all" },
     { value: 1.2 },
@@ -211,14 +292,25 @@ async function promotionTests(t, mode) {
     }),
     /too large/,
   );
+  const readCode = async () =>
+    (await adminPromotions(sql)).items.find((p) => p.id === codeId);
+  assert.equal((await readCode()).stoppedAt, null);
+  assert.doesNotMatch(JSON.stringify(await getQuote(sql, "TEST")), /stoppedAt/);
   await tx((q) => stopPromotion(q, codeId, "a"));
   await assert.rejects(sync(codeId, offline), /offline/);
+  const stopping = await readCode();
+  assert.equal(stopping.status, "ending");
+  assert.ok(
+    stopping.stoppedAt >= stopping.startsAt &&
+      stopping.stoppedAt < stopping.endsAt,
+  );
   assert.equal((await getQuote(sql, "TEST")).codeStatus, "invalid");
   await sync(codeId, async () => null);
-  assert.equal(
-    (await adminPromotions(sql)).items.find((p) => p.id === codeId).status,
-    "ended",
-  );
+  const stopped = await readCode();
+  assert.equal(stopped.status, "ended");
+  assert.equal(stopped.stoppedAt, stopping.stoppedAt);
+  assert.equal(stopped.endsAt, terms.endsAt);
+  assert.equal(promotionTimeline(stopped, nowSeconds()).label, "Ended early");
 }
 
 for (const mode of ["sandbox", "live"]) {

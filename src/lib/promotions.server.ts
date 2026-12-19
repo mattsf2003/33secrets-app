@@ -15,6 +15,7 @@ import {
   normalizeCode,
   offerFor,
   applies,
+  type AdminPromotion,
   type Promotion,
   type Quote,
   type Terms,
@@ -53,8 +54,8 @@ const columns = `id,name,code,scope,kind,value,duration,status,
 export async function adminPromotions(sql: Query) {
   const catalog = await getPricing(sql);
   if (!catalog) throw new PromotionError("Set up pricing first.");
-  const items =
-    await sql.query<Promotion>(`select ${columns} from subscription_promotions
+  const items = await sql.query<AdminPromotion>(`select ${columns},
+ extract(epoch from stopped_at)::double precision as "stoppedAt" from subscription_promotions
  order by (status in ('pending','ending') or (status='published' and ends_at>now())) desc, created_at desc`);
   return { pricing: catalog.pricing, items, live: catalog.prices.monthly.live };
 }

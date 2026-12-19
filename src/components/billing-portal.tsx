@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { CreditCard, ExternalLink } from "lucide-react";
 import type { BillingSummary } from "@/lib/stripe-portal.server";
 
-const endpoint = "/api/billing/portal";
+import { billingEndpoint, watchBillingSummary } from "@/lib/billing-refresh";
 
 import {
   billingLabels,
@@ -19,41 +19,31 @@ export function BillingPortal({ beforeLeave }: { beforeLeave?: () => void }) {
   const opening = useRef<AbortController | null>(null);
   const menu = Boolean(beforeLeave);
 
+  const [refreshError, setRefreshError] = useState("");
+  const monitor = useRef<ReturnType<typeof watchBillingSummary> | null>(null);
   useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    async function load() {
-      try {
-        const response = await protectedFetch(endpoint, {
-          cache: "no-store",
-          signal,
-        });
-        if (!response.ok) throw new Error();
-        const data = await response.json();
-        if (!signal.aborted) {
-          setSummary(data);
-          if (!opening.current) setError("");
-        }
-      } catch {
-        if (!signal.aborted)
-          setError("Couldn’t load billing details. Reload to try again.");
-      }
-    }
-    // The portal can return immediately before the subscription webhook arrives.
-    let timer: number | undefined;
-    void load().then(() => {
-      if (
-        !signal.aborted &&
-        new URLSearchParams(window.location.search).get("billing") === "return"
-      )
-        timer = window.setTimeout(load, 4000);
-    });
+    const watcher = watchBillingSummary(
+      !menu,
+      (data) => {
+        setSummary(data);
+        setRefreshError("");
+      },
+      (accessDenied) => {
+        if (accessDenied) setSummary(undefined);
+        setRefreshError(
+          accessDenied
+            ? "Sign in with a verified account to manage billing."
+            : "Couldn’t refresh billing details.",
+        );
+      },
+    );
+    monitor.current = watcher;
     return () => {
-      controller.abort();
+      watcher.stop();
+      monitor.current = null;
       opening.current?.abort();
-      window.clearTimeout(timer);
     };
-  }, []);
+  }, [menu]);
 
   async function open() {
     if (opening.current) return;
@@ -62,7 +52,7 @@ export function BillingPortal({ beforeLeave }: { beforeLeave?: () => void }) {
     setBusy(true);
     setError("");
     try {
-      const response = await protectedFetch(endpoint, {
+      const response = await protectedFetch(billingEndpoint, {
         method: "POST",
         cache: "no-store",
         signal: controller.signal,
@@ -86,12 +76,19 @@ export function BillingPortal({ beforeLeave }: { beforeLeave?: () => void }) {
     }
   }
 
-  if (!summary?.linked)
-    return error && !menu ? (
-      <p className="mt-3 text-sm text-muted" role="alert">
-        {error}
-      </p>
-    ) : null;
+  const notice = !menu && refreshError && (
+    <p className="mt-3 text-sm text-muted" role="alert">
+      {refreshError}{" "}
+      <button
+        type="button"
+        className="min-h-10 text-gold-light underline"
+        onClick={() => void monitor.current?.refresh()}
+      >
+        Retry
+      </button>
+    </p>
+  );
+  if (!summary?.linked) return notice || null;
   const action = (
     <button
       type="button"
@@ -139,6 +136,7 @@ export function BillingPortal({ beforeLeave }: { beforeLeave?: () => void }) {
           </p>
         </>
       )}
+      {notice}
       {action}
       {message}
       <p className="mt-3 text-center text-xs text-muted">
